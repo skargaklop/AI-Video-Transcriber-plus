@@ -27,6 +27,12 @@
 - Diarization remains strictly a post-transcription enrichment stage and must not re-introduce heavy runtime dependencies into the core engine.
 - Alignment must operate exclusively on normalized timestamped intervals produced by the C++/ONNX transcription layer.
 
+### 4. Provider Duration Limit: Groq Free-Tier 20-Minute Cap
+- Groq free-tier API keys are capped at **20 minutes (1200 seconds)** of audio per transcription request.
+- Any audio longer than the cap must be split into sequential chunks before upload, transcribed chunk by chunk, and stitched back together in order with offset-corrected timestamps.
+- The chunk duration is configurable in seconds through the project config (`settings.json`), key `groq_chunk_duration_seconds`, default **1140** (19 minutes) — safely under the 1200-second free-tier ceiling.
+- Override per user via `python cli.py settings --set groq_chunk_duration_seconds=<seconds>` or by editing `settings.json`.
+
 ---
 
 # Pyannote Speaker Diarization Implementation Plan

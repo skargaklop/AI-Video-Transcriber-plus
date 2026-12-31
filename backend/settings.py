@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
     "summary_prompt": "",
     "reasoning_effort": "",
     "summary_chunk_threshold": 15000,
+    "groq_chunk_duration_seconds": 1140,
     "dual_local_transcription": False,
     "dual_whisper_model_preset": "base",
     "dual_whisper_model_id": "",
