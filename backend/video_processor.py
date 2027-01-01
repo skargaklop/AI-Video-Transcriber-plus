@@ -1,18 +1,19 @@
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
-import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-import yt_dlp
-import logging
+import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
+import yt_dlp
+from errors import TranscriptionError
 from settings import load_settings
 
 logger = logging.getLogger(__name__)
@@ -30,8 +31,8 @@ def ensure_ffmpeg_binary() -> str:
         import imageio_ffmpeg
 
         return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError) as exc:
+        logger.debug(f"imageio-ffmpeg is not usable: {exc}")
 
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "imageio-ffmpeg>=0.5.1"],
@@ -60,7 +61,7 @@ def probe_duration_with_ffmpeg(audio_file: str, ffmpeg_path: str) -> float:
         minutes = int(match.group(2))
         seconds = float(match.group(3))
         return hours * 3600 + minutes * 60 + seconds
-    except Exception:
+    except (AttributeError, TypeError, ValueError):
         return 0.0
 
 
@@ -97,7 +98,7 @@ def _caption_entry_is_translated(entry: dict[str, Any]) -> bool:
     return "tlang" in query
 
 
-def select_subtitle_language(captions: dict[str, list[dict[str, Any]]], prefer_original: bool = False) -> Optional[str]:
+def select_subtitle_language(captions: dict[str, list[dict[str, Any]]], prefer_original: bool = False) -> str | None:
     languages = [lang for lang in captions if not lang.startswith("live_chat")]
     if not languages:
         return None
@@ -149,7 +150,7 @@ def _audio_format_score(fmt: dict[str, Any]) -> int:
     return score
 
 
-def select_audio_format(formats: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def select_audio_format(formats: list[dict[str, Any]]) -> dict[str, Any] | None:
     candidates = [(fmt, _audio_format_score(fmt)) for fmt in formats]
     candidates = [(fmt, score) for fmt, score in candidates if score >= 0]
     if not candidates:
@@ -231,7 +232,7 @@ def _ytdlp_base_opts(use_local_settings: bool) -> dict[str, Any]:
     browser = settings["ytdlp_cookies_from_browser"]
     cookie_file = settings["ytdlp_cookie_file"]
     if not isinstance(browser, str) or not isinstance(cookie_file, str):
-        raise ValueError("yt-dlp cookie settings must be strings in settings.json.")
+        raise TypeError("yt-dlp cookie settings must be strings in settings.json.")
     if browser.strip() and cookie_file.strip():
         raise ValueError("Set only one yt-dlp cookie source in settings.json.")
     if browser.strip():
@@ -260,7 +261,11 @@ def _ytdlp_base_opts(use_local_settings: bool) -> dict[str, Any]:
 
 def _subtitle_failure_detail(exc: Exception) -> str:
     # Do not expose signed URLs, extractor tokens, or browser profile paths in task errors.
-    if isinstance(exc, ValueError) and str(exc).startswith(("yt-dlp cookie settings", "Set only one yt-dlp", "ytdlp_extractor_args")):
+    if isinstance(exc, ValueError) and str(exc).startswith(
+        ("yt-dlp cookie settings", "Set only one yt-dlp", "ytdlp_extractor_args")
+    ):
+        return str(exc)
+    if isinstance(exc, TypeError) and str(exc).startswith("yt-dlp cookie settings"):
         return str(exc)
     reason = str(exc).lower()
     if "sign in to confirm" in reason or "not a bot" in reason:
@@ -278,7 +283,7 @@ class VideoProcessor:
     def __init__(self, *, use_local_ytdlp_settings: bool = False):
         self.use_local_ytdlp_settings = use_local_ytdlp_settings
 
-    async def fetch_subtitles(self, url: str, output_dir: Path) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    async def fetch_subtitles(self, url: str, output_dir: Path) -> tuple[str | None, str | None, str | None, str | None]:
         """
         Try to get subtitle text from the platform first, which is much faster than downloading audio.
 
@@ -372,7 +377,7 @@ class VideoProcessor:
 
         except SubtitleAcquisitionError:
             raise
-        except (yt_dlp.utils.YoutubeDLError, OSError, ValueError) as exc:
+        except (yt_dlp.utils.YoutubeDLError, OSError, TypeError, ValueError) as exc:
             raise SubtitleAcquisitionError(f"{stage}: {_subtitle_failure_detail(exc)}") from None
         finally:
             if sub_dir.exists():
@@ -394,7 +399,7 @@ class VideoProcessor:
         try:
             with open(filepath, "r", encoding="utf-8") as f:
                 content = f.read()
-        except Exception as e:
+        except (OSError, UnicodeDecodeError) as e:
             logger.error(f"Failed to read VTT file: {e}")
             return []
 
@@ -478,7 +483,7 @@ class VideoProcessor:
         try:
             with open(filepath, "r", encoding="utf-8") as f:
                 content = f.read()
-        except Exception as e:
+        except (OSError, UnicodeDecodeError) as e:
             logger.error(f"Failed to read SRT file: {e}")
             return []
 
@@ -575,7 +580,7 @@ class VideoProcessor:
                 info = await asyncio.to_thread(ydl.extract_info, url, False)
         except Exception as e:
             logger.error(f"Failed to get audio URL: {e}")
-            raise Exception(f"Cannot resolve video audio URL: {e}") from e
+            raise TranscriptionError(f"Cannot resolve video audio URL: {e}") from e
 
         selected = None
         if info.get("url") and _audio_format_score(info) >= 0:
@@ -597,11 +602,11 @@ class VideoProcessor:
                 if resolved_audio_url != audio_url:
                     logger.info("Resolved audio URL redirect: %s -> %s", audio_url[:80], resolved_audio_url[:80])
                 audio_url = resolved_audio_url
-            except Exception as e:
+            except (OSError, ValueError, urllib.error.URLError) as e:
                 logger.warning("Audio URL redirect resolution failed; using original yt-dlp URL: %s", e)
 
         if not selected or not selected.get("url"):
-            raise Exception("No direct audio URL readable by Groq was found")
+            raise TranscriptionError("No direct audio URL readable by Groq was found")
 
         logger.info(
             "Resolved direct audio URL: title=%s format=%s ext=%s",
@@ -654,7 +659,7 @@ class VideoProcessor:
                     source_audio_file = potential_file
                     break
             if not source_audio_file:
-                raise Exception('Audio file was not downloaded')
+                raise TranscriptionError('Audio file was not downloaded')
 
             ffmpeg_path = ensure_ffmpeg_binary()
             audio_file = str(output_dir / f"audio_{unique_id}_normalized.m4a")
@@ -670,7 +675,9 @@ class VideoProcessor:
                 '-movflags', '+faststart',
                 audio_file,
             ]
-            subprocess.run(convert_cmd, check=True, capture_output=True, text=True)
+            await asyncio.to_thread(
+                subprocess.run, convert_cmd, check=True, capture_output=True, text=True
+            )
 
             actual_duration = probe_duration_with_ffmpeg(audio_file, ffmpeg_path)
             if expected_duration and actual_duration and abs(actual_duration - expected_duration) / expected_duration > 0.1:
@@ -690,7 +697,9 @@ class VideoProcessor:
                     '-movflags', '+faststart',
                     fixed_path,
                 ]
-                subprocess.run(fix_cmd, check=True, capture_output=True, text=True)
+                await asyncio.to_thread(
+                    subprocess.run, fix_cmd, check=True, capture_output=True, text=True
+                )
                 Path(audio_file).unlink(missing_ok=True)
                 audio_file = fixed_path
 
@@ -705,7 +714,7 @@ class VideoProcessor:
 
         except Exception as e:
             logger.error("Audio download/conversion failed: %s", e)
-            raise Exception(f"Audio download/conversion failed: {e}") from e
+            raise TranscriptionError(f"Audio download/conversion failed: {e}") from e
 
     async def download_audio_for_upload(self, url: str, output_dir: Path) -> tuple[str, str]:
         """
@@ -733,14 +742,14 @@ class VideoProcessor:
 
             candidates = list(output_dir.glob(f"upload_audio_{unique_id}.*"))
             if not candidates:
-                raise Exception("Downloaded audio file not found")
+                raise TranscriptionError("Downloaded audio file not found")
 
             audio_file = str(candidates[0])
             logger.info("Audio file downloaded for Groq upload: %s", audio_file)
             return audio_file, video_title
         except Exception as e:
             logger.error("Failed to download audio file: %s", e)
-            raise Exception(f"Failed to download audio file: {e}") from e
+            raise TranscriptionError(f"Failed to download audio file: {e}") from e
     
     def get_video_info(self, url: str) -> dict:
         """
@@ -763,6 +772,6 @@ class VideoProcessor:
                     'description': info.get('description', ''),
                     'view_count': info.get('view_count', 0),
                 }
-        except Exception as e:
-            logger.error(f"Failed to get video info: {str(e)}")
-            raise Exception(f"Failed to get video info: {str(e)}")
+        except (yt_dlp.utils.YoutubeDLError, OSError, TypeError) as e:
+            logger.error(f"Failed to get video info: {e!s}")
+            raise TranscriptionError(f"Failed to get video info: {e!s}") from e

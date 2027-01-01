@@ -7,7 +7,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from groq_transcriber import MultipartFile, build_multipart_form_data, format_transcription_markdown
+from groq_transcriber import (
+    MultipartFile,
+    build_multipart_form_data,
+    format_transcription_markdown,
+)
 
 
 class LocalAPITranscriptionError(Exception):

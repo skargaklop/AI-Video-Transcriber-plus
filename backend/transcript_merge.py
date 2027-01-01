@@ -5,7 +5,6 @@ import logging
 from typing import Any
 
 import openai
-
 from groq_transcriber import format_seconds
 
 logger = logging.getLogger(__name__)
@@ -284,6 +283,7 @@ def resolve_merge_credentials(
                 -> form summary fields -> existing summary settings/env vars.
     """
     import os
+
     from settings import load_settings
 
     settings = load_settings()

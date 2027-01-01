@@ -2,12 +2,12 @@ import asyncio
 import sys
 import unittest
 from pathlib import Path
-
+from typing import ClassVar
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from summarizer import Summarizer  # noqa: E402
+from summarizer import Summarizer
 
 
 class _FakeMessage:
@@ -19,7 +19,7 @@ class _FakeChoice:
 
 
 class _FakeResponse:
-    choices = [_FakeChoice()]
+    choices: ClassVar[list] = [_FakeChoice()]
 
 
 class _FakeCompletions:

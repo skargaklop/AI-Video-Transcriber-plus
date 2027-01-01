@@ -8,13 +8,12 @@ from unittest.mock import patch
 
 from starlette.datastructures import UploadFile
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-import main  # noqa: E402
-import local_transcription  # noqa: E402
-import parakeet_transcriber  # noqa: E402
+import local_transcription
+import main
+import parakeet_transcriber
 
 
 class PlanContractTests(unittest.TestCase):
@@ -75,10 +74,10 @@ class PlanContractTests(unittest.TestCase):
         class FakeVideoProcessor:
             async def fetch_subtitles(self, url, output_dir):
                 return (
-                    "# Video Transcription\n\n"
+                    ("# Video Transcription\n\n"
                     "## Transcription Content\n\n"
                     "**[00:02 - 00:04]**\n\n"
-                    "Subtitle text",
+                    "Subtitle text"),
                     "No Timecodes Video",
                     "en",
                     "youtube_auto_subtitles",
@@ -100,10 +99,10 @@ class PlanContractTests(unittest.TestCase):
         class FakeVideoProcessor:
             async def fetch_subtitles(self, url, output_dir):
                 return (
-                    "# Video Transcription\n\n"
+                    ("# Video Transcription\n\n"
                     "## Transcription Content\n\n"
                     "**[00:02 - 00:04]**\n\n"
-                    "Subtitle text",
+                    "Subtitle text"),
                     "With Timecodes Video",
                     "en",
                     "youtube_auto_subtitles",
@@ -173,9 +172,8 @@ class PlanContractTests(unittest.TestCase):
             "safe_title": "Video",
         }
 
-        with patch.object(main, "get_credential", return_value=""):
-            with self.assertRaises(main.HTTPException) as ctx:
-                asyncio.run(main.summarize_transcript(task_id=task_id, api_key="", output_format="markdown"))
+        with patch.object(main, "get_credential", return_value=""), self.assertRaises(main.HTTPException) as ctx:
+            asyncio.run(main.summarize_transcript(task_id=task_id, api_key="", output_format="markdown"))
 
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("summary provider", str(ctx.exception.detail).lower())
@@ -581,24 +579,17 @@ class PlanContractTests(unittest.TestCase):
         main.tasks[task_id] = {"status": "processing", "url": url}
         main.processing_urls.add(url)
 
-        with patch.object(main, "_push_task_update", side_effect=fake_push):
-            with patch.object(main, "broadcast_task_update", side_effect=fake_push):
-                with patch.object(main, "backend_dependencies_available", return_value=False):
-                    with patch.object(main, "ensure_backend_dependencies") as ensure_deps:
-                        with patch.object(main, "ensure_backend_audio_file", side_effect=lambda audio_path, backend, output_dir: audio_path):
-                            with patch.object(main, "prepare_local_transcriber", return_value=(FakeLocalTranscriber(), "nvidia/parakeet-tdt-0.6b-v3")) as prepare_local:
-                                with patch.object(local_transcription.sys, "platform", "linux"):
-                                    with patch.object(local_transcription.sys, "version_info", (3, 12, 0)):
-                                        asyncio.run(
-                                            main.process_video_task(
-                                                task_id,
-                                                url,
-                                                transcription_provider="local",
-                                                try_subtitles_first=False,
-                                                local_backend="parakeet",
-                                                local_model_preset="nvidia/parakeet-tdt-0.6b-v3",
-                                            )
-                                        )
+        with patch.object(main, "_push_task_update", side_effect=fake_push), patch.object(main, "broadcast_task_update", side_effect=fake_push), patch.object(main, "backend_dependencies_available", return_value=False), patch.object(main, "ensure_backend_dependencies") as ensure_deps, patch.object(main, "ensure_backend_audio_file", side_effect=lambda audio_path, backend, output_dir: audio_path), patch.object(main, "prepare_local_transcriber", return_value=(FakeLocalTranscriber(), "nvidia/parakeet-tdt-0.6b-v3")) as prepare_local, patch.object(local_transcription.sys, "platform", "linux"), patch.object(local_transcription.sys, "version_info", (3, 12, 0)):
+            asyncio.run(
+                main.process_video_task(
+                    task_id,
+                    url,
+                    transcription_provider="local",
+                    try_subtitles_first=False,
+                    local_backend="parakeet",
+                    local_model_preset="nvidia/parakeet-tdt-0.6b-v3",
+                )
+            )
 
         task = main.tasks[task_id]
         codes = [event["code"] for event in stage_events if event.get("code")]
@@ -764,20 +755,19 @@ class PlanContractTests(unittest.TestCase):
         main.tasks[task_id] = {"status": "processing", "url": url}
         main.processing_urls.add(url)
 
-        with patch.object(main, "GroqURLTranscriber", return_value=FakeGroq()):
-            with patch.object(main, "prepare_local_transcriber", return_value=(FakeLocalTranscriber(), "small")):
-                asyncio.run(
-                    main.process_video_task(
-                        task_id,
-                        url,
-                        transcription_provider="groq",
-                        groq_api_key="gsk-test",
-                        try_subtitles_first=True,
-                        use_local_fallback=True,
-                        local_backend="whisper",
-                        local_model_preset="small",
-                    )
+        with patch.object(main, "GroqURLTranscriber", return_value=FakeGroq()), patch.object(main, "prepare_local_transcriber", return_value=(FakeLocalTranscriber(), "small")):
+            asyncio.run(
+                main.process_video_task(
+                    task_id,
+                    url,
+                    transcription_provider="groq",
+                    groq_api_key="gsk-test",
+                    try_subtitles_first=True,
+                    use_local_fallback=True,
+                    local_backend="whisper",
+                    local_model_preset="small",
                 )
+            )
 
         task = main.tasks[task_id]
         self.assertEqual(task["status"], "completed")
@@ -812,19 +802,18 @@ class PlanContractTests(unittest.TestCase):
         main.tasks[task_id] = {"status": "processing", "url": url}
         main.processing_urls.add(url)
 
-        with patch.object(main, "GroqURLTranscriber", return_value=FakeGroq()):
-            with patch.object(main, "prepare_local_transcriber") as prepare_local:
-                asyncio.run(
-                    main.process_video_task(
-                        task_id,
-                        url,
-                        transcription_provider="groq",
-                        use_local_fallback=True,
-                        local_backend="whisper",
-                        local_model_preset="base",
-                        groq_api_key="gsk-test",
-                    )
+        with patch.object(main, "GroqURLTranscriber", return_value=FakeGroq()), patch.object(main, "prepare_local_transcriber") as prepare_local:
+            asyncio.run(
+                main.process_video_task(
+                    task_id,
+                    url,
+                    transcription_provider="groq",
+                    use_local_fallback=True,
+                    local_backend="whisper",
+                    local_model_preset="base",
+                    groq_api_key="gsk-test",
                 )
+            )
 
         task = main.tasks[task_id]
         self.assertEqual(task["status"], "error")
@@ -841,10 +830,8 @@ class PlanContractTests(unittest.TestCase):
                 return None
             return original_find_spec(name, package)
 
-        with patch.object(main.importlib.util, "find_spec", side_effect=fake_find_spec):
-            with patch.object(local_transcription.sys, "platform", "linux"):
-                with patch.object(local_transcription.sys, "version_info", (3, 12, 0)):
-                    caps = asyncio.run(main.get_local_model_capabilities())
+        with patch.object(main.importlib.util, "find_spec", side_effect=fake_find_spec), patch.object(local_transcription.sys, "platform", "linux"), patch.object(local_transcription.sys, "version_info", (3, 12, 0)):
+            caps = asyncio.run(main.get_local_model_capabilities())
 
         self.assertIn("backends", caps)
         self.assertFalse(caps["backends"]["whisper"]["available"])
@@ -865,10 +852,8 @@ class PlanContractTests(unittest.TestCase):
                 return None
             return original_find_spec(name, package)
 
-        with patch.object(main.importlib.util, "find_spec", side_effect=fake_find_spec):
-            with patch.object(local_transcription.sys, "platform", "win32"):
-                with patch.object(local_transcription.sys, "version_info", (3, 13, 0)):
-                    caps = asyncio.run(main.get_local_model_capabilities())
+        with patch.object(main.importlib.util, "find_spec", side_effect=fake_find_spec), patch.object(local_transcription.sys, "platform", "win32"), patch.object(local_transcription.sys, "version_info", (3, 13, 0)):
+            caps = asyncio.run(main.get_local_model_capabilities())
 
         parakeet_caps = caps["backends"]["parakeet"]
         self.assertFalse(parakeet_caps["available"])
@@ -964,14 +949,13 @@ class WindowsLauncherTests(unittest.TestCase):
                 return None
 
         async def run_endpoint():
-            with patch.object(main, "process_video_task", new=fake_process_video_task):
-                with patch.object(main.asyncio, "create_task", side_effect=lambda coro: ImmediateTask()):
-                    response = await main.process_video(
-                        url="",
-                        audio_file=upload,
-                        transcription_provider="local",
-                        summary_language="en",
-                    )
+            with patch.object(main, "process_video_task", new=fake_process_video_task), patch.object(main.asyncio, "create_task", side_effect=lambda coro: ImmediateTask()):
+                response = await main.process_video(
+                    url="",
+                    audio_file=upload,
+                    transcription_provider="local",
+                    summary_language="en",
+                )
             return response
 
         response = asyncio.run(run_endpoint())
@@ -1179,12 +1163,9 @@ class LocalTranscriptionHelpersTests(unittest.TestCase):
 
         def fake_run(cmd, check, capture_output, text):
             calls.append(cmd)
-            return None
 
-        with patch.object(local_transcription.sys, "platform", "win32"):
-            with patch.object(local_transcription.sys, "version_info", (3, 13, 0)):
-                with patch.object(local_transcription.subprocess, "run", side_effect=fake_run):
-                    local_transcription.install_backend_dependencies("parakeet")
+        with patch.object(local_transcription.sys, "platform", "win32"), patch.object(local_transcription.sys, "version_info", (3, 13, 0)), patch.object(local_transcription.subprocess, "run", side_effect=fake_run):
+            local_transcription.install_backend_dependencies("parakeet")
 
         self.assertTrue(calls)
         self.assertIn("onnx-asr[cpu,hub]>=0.11.0", calls[0])

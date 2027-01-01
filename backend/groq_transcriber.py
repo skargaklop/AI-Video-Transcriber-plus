@@ -15,7 +15,6 @@ from typing import Any
 from settings import groq_chunk_duration_seconds
 from video_processor import ensure_ffmpeg_binary, probe_duration_with_ffmpeg
 
-
 logger = logging.getLogger(__name__)
 
 GROQ_TRANSCRIPTIONS_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -34,7 +33,7 @@ class MultipartFile:
     content_type: str = "application/octet-stream"
 
 
-def format_seconds(seconds: float | int | None) -> str:
+def format_seconds(seconds: float | None) -> str:
     if seconds is None:
         return "00:00"
 
@@ -116,19 +115,19 @@ def build_multipart_form_data(payload: dict[str, Any], boundary: str | None = No
     for name, value in payload.items():
         values = value if isinstance(value, list) else [value]
         for item in values:
-            body_parts.append(f"--{boundary}\r\n".encode("utf-8"))
+            body_parts.append(f"--{boundary}\r\n".encode())
             if isinstance(item, MultipartFile):
                 body_parts.append(
-                    f'Content-Disposition: form-data; name="{name}"; filename="{item.filename}"\r\n'.encode("utf-8")
+                    f'Content-Disposition: form-data; name="{name}"; filename="{item.filename}"\r\n'.encode()
                 )
-                body_parts.append(f"Content-Type: {item.content_type}\r\n\r\n".encode("utf-8"))
+                body_parts.append(f"Content-Type: {item.content_type}\r\n\r\n".encode())
                 body_parts.append(item.content)
             else:
-                body_parts.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+                body_parts.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
                 body_parts.append(str(item).encode("utf-8"))
             body_parts.append(b"\r\n")
 
-    body_parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body_parts.append(f"--{boundary}--\r\n".encode())
     return b"".join(body_parts), f"multipart/form-data; boundary={boundary}"
 
 

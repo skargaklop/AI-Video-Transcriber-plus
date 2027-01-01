@@ -24,3 +24,6 @@ avt = "cli:main"
 
 [tool.setuptools]
 py-modules = ["cli"]
+
+[tool.ruff]
+target-version = "py310"

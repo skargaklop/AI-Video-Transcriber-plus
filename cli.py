@@ -466,8 +466,8 @@ async def _run_transcribe(args) -> dict:
 
 async def _run_summarize(args) -> dict:
     import main as backend_main
-    from summarizer import Summarizer
     from settings import get_credential
+    from summarizer import Summarizer
 
     _patch_broadcast(backend_main)
 
@@ -568,8 +568,8 @@ def cmd_pipeline(args) -> dict:
     if result.get("exit_code"):
         return result
 
-    setattr(args, "task_id", result["task_id"])
-    setattr(args, "transcript_file", "")
+    args.task_id = result["task_id"]
+    args.transcript_file = ""
     summary_result = asyncio.run(_run_summarize(args))
     if summary_result.get("exit_code"):
         return summary_result
@@ -609,7 +609,13 @@ def cmd_tasks(args) -> dict:
 
 
 def cmd_settings(args) -> dict:
-    from settings import LOCAL_ONLY_SETTINGS, get_masked_settings, load_settings, mask_credential, save_settings
+    from settings import (
+        LOCAL_ONLY_SETTINGS,
+        get_masked_settings,
+        load_settings,
+        mask_credential,
+        save_settings,
+    )
 
     if getattr(args, "show", False):
         return get_masked_settings()

@@ -11,8 +11,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-import cli  # noqa: E402
-from cli import AGENT_MANIFEST, build_parser, main  # noqa: E402
+import cli
+from cli import AGENT_MANIFEST, build_parser, main
 
 
 class TestAgentHelp(unittest.TestCase):
@@ -32,13 +32,12 @@ class TestAgentHelp(unittest.TestCase):
             self.assertIn("description", commands[name])
 
     def test_agent_help_flag(self):
-        with patch("sys.argv", ["cli.py", "--agent-help"]):
-            with patch("builtins.print") as mock_print:
-                code = main()
-                self.assertEqual(code, 0)
-                output = mock_print.call_args[0][0]
-                parsed = json.loads(output)
-                self.assertEqual(parsed["name"], "ai-video-transcriber-cli")
+        with patch("sys.argv", ["cli.py", "--agent-help"]), patch("builtins.print") as mock_print:
+            code = main()
+            self.assertEqual(code, 0)
+            output = mock_print.call_args[0][0]
+            parsed = json.loads(output)
+            self.assertEqual(parsed["name"], "ai-video-transcriber-cli")
 
 
 class TestBuildParser(unittest.TestCase):
@@ -143,14 +142,13 @@ class TestTranscribeCommand(unittest.TestCase):
     def test_missing_url_and_file_exits_2(self):
         """Without --url or --file, argparse still parses (defaults are ""),
         but _run_transcribe returns exit_code 2 with a clear message."""
-        with patch("sys.argv", ["cli.py", "transcribe"]):
-            with patch("builtins.print") as mock_print:
-                code = main()
-                self.assertEqual(code, 2)
-                # Verify the error JSON was printed to stdout
-                output = mock_print.call_args[0][0]
-                result = json.loads(output)
-                self.assertIn("Either --url or --file is required", result["error"])
+        with patch("sys.argv", ["cli.py", "transcribe"]), patch("builtins.print") as mock_print:
+            code = main()
+            self.assertEqual(code, 2)
+            # Verify the error JSON was printed to stdout
+            output = mock_print.call_args[0][0]
+            result = json.loads(output)
+            self.assertIn("Either --url or --file is required", result["error"])
 
     @patch("cli._run_transcribe")
     @patch("cli._output_result")
@@ -173,21 +171,19 @@ class TestSummarizeCommand(unittest.TestCase):
     def test_missing_task_id_and_file_exits_2(self):
         """Without --task-id or --transcript-file, _run_summarize returns
         exit_code 2 with a clear error message."""
-        with patch("sys.argv", ["cli.py", "summarize"]):
-            with patch("builtins.print") as mock_print:
-                code = main()
-                self.assertEqual(code, 2)
-                output = mock_print.call_args[0][0]
-                result = json.loads(output)
-                self.assertIn("Either --task-id or --transcript-file is required", result["error"])
+        with patch("sys.argv", ["cli.py", "summarize"]), patch("builtins.print") as mock_print:
+            code = main()
+            self.assertEqual(code, 2)
+            output = mock_print.call_args[0][0]
+            result = json.loads(output)
+            self.assertIn("Either --task-id or --transcript-file is required", result["error"])
 
 
 class TestTasksCommand(unittest.TestCase):
     def test_no_flag_returns_error(self):
-        with patch("sys.argv", ["cli.py", "tasks"]):
-            with patch("builtins.print"):
-                code = main()
-                self.assertEqual(code, 2)
+        with patch("sys.argv", ["cli.py", "tasks"]), patch("builtins.print"):
+            code = main()
+            self.assertEqual(code, 2)
 
     def test_list_tasks_includes_ids(self):
         import main as backend_main
@@ -198,16 +194,15 @@ class TestTasksCommand(unittest.TestCase):
             "test-id-2": {"status": "completed", "video_title": "Test 2"},
         }
         try:
-            with patch("sys.argv", ["cli.py", "tasks", "--list"]):
-                with patch("cli._output_result") as mock_output:
-                    code = main()
-                    self.assertEqual(code, 0)
-                    call_args = mock_output.call_args[0][0]
-                    self.assertIn("tasks", call_args)
-                    tasks_list = call_args["tasks"]
-                    self.assertEqual(len(tasks_list), 2)
-                    for task in tasks_list:
-                        self.assertIn("task_id", task)
+            with patch("sys.argv", ["cli.py", "tasks", "--list"]), patch("cli._output_result") as mock_output:
+                code = main()
+                self.assertEqual(code, 0)
+                call_args = mock_output.call_args[0][0]
+                self.assertIn("tasks", call_args)
+                tasks_list = call_args["tasks"]
+                self.assertEqual(len(tasks_list), 2)
+                for task in tasks_list:
+                    self.assertIn("task_id", task)
         finally:
             backend_main.tasks = original_tasks
 
@@ -229,12 +224,11 @@ class TestTasksCommand(unittest.TestCase):
         original_tasks = backend_main.tasks.copy()
         backend_main.tasks = {"del-me": {"status": "completed"}}
         try:
-            with patch("sys.argv", ["cli.py", "tasks", "--delete", "del-me"]):
-                with patch("cli._output_result") as mock_output:
-                    code = main()
-                    self.assertEqual(code, 0)
-                    call_args = mock_output.call_args[0][0]
-                    self.assertEqual(call_args["status"], "deleted")
+            with patch("sys.argv", ["cli.py", "tasks", "--delete", "del-me"]), patch("cli._output_result") as mock_output:
+                code = main()
+                self.assertEqual(code, 0)
+                call_args = mock_output.call_args[0][0]
+                self.assertEqual(call_args["status"], "deleted")
         finally:
             backend_main.tasks = original_tasks
 
@@ -368,85 +362,79 @@ class TestSettingsSubcommand(unittest.TestCase):
 
     def test_settings_show_returns_masked(self):
         import tempfile
+
         import settings as settings_module
         with tempfile.TemporaryDirectory() as tmpdir:
             sf = Path(tmpdir) / "settings.json"
             sf.write_text('{"groq_api_key": "gsk_test_long_key_12345"}')
-            with patch.object(settings_module, "SETTINGS_FILE", sf):
-                with patch("sys.argv", ["cli.py", "settings", "--show"]):
-                    with patch("cli._output_result") as mock_output:
-                        code = main()
-                        self.assertEqual(code, 0)
-                        call_args = mock_output.call_args[0][0]
-                        self.assertIn("...", call_args["groq_api_key"])
-                        self.assertNotEqual(call_args["groq_api_key"], "gsk_test_long_key_12345")
+            with patch.object(settings_module, "SETTINGS_FILE", sf), patch("sys.argv", ["cli.py", "settings", "--show"]), patch("cli._output_result") as mock_output:
+                code = main()
+                self.assertEqual(code, 0)
+                call_args = mock_output.call_args[0][0]
+                self.assertIn("...", call_args["groq_api_key"])
+                self.assertNotEqual(call_args["groq_api_key"], "gsk_test_long_key_12345")
 
     def test_settings_set_writes_value(self):
         import tempfile
+
         import settings as settings_module
         with tempfile.TemporaryDirectory() as tmpdir:
             sf = Path(tmpdir) / "settings.json"
             sf.write_text('{}')
-            with patch.object(settings_module, "SETTINGS_FILE", sf):
-                with patch("sys.argv", ["cli.py", "settings", "--set", "groq_model=whisper-large-v3"]):
-                    with patch("cli._output_result"):
-                        code = main()
-                        self.assertEqual(code, 0)
-                        saved = json.loads(sf.read_text())
-                        self.assertEqual(saved["groq_model"], "whisper-large-v3")
+            with patch.object(settings_module, "SETTINGS_FILE", sf), patch("sys.argv", ["cli.py", "settings", "--set", "groq_model=whisper-large-v3"]), patch("cli._output_result"):
+                code = main()
+                self.assertEqual(code, 0)
+                saved = json.loads(sf.read_text())
+                self.assertEqual(saved["groq_model"], "whisper-large-v3")
 
     def test_settings_set_invalid_format(self):
-        with patch("sys.argv", ["cli.py", "settings", "--set", "no_equals_sign"]):
-            with patch("builtins.print") as mock_print:
-                code = main()
-                self.assertEqual(code, 2)
-                output = mock_print.call_args[0][0]
-                result = json.loads(output)
-                self.assertIn("key=value", result["error"])
+        with patch("sys.argv", ["cli.py", "settings", "--set", "no_equals_sign"]), patch("builtins.print") as mock_print:
+            code = main()
+            self.assertEqual(code, 2)
+            output = mock_print.call_args[0][0]
+            result = json.loads(output)
+            self.assertIn("key=value", result["error"])
 
     def test_settings_set_unknown_key(self):
-        with patch("sys.argv", ["cli.py", "settings", "--set", "nonexistent_key=value"]):
-            with patch("builtins.print") as mock_print:
-                code = main()
-                self.assertEqual(code, 2)
-                output = mock_print.call_args[0][0]
-                result = json.loads(output)
-                self.assertIn("Unknown setting", result["error"])
+        with patch("sys.argv", ["cli.py", "settings", "--set", "nonexistent_key=value"]), patch("builtins.print") as mock_print:
+            code = main()
+            self.assertEqual(code, 2)
+            output = mock_print.call_args[0][0]
+            result = json.loads(output)
+            self.assertIn("Unknown setting", result["error"])
 
 
 class TestMissingCredentials(unittest.TestCase):
     def test_transcribe_missing_groq_key_error(self):
         """When provider is groq and no key is set, exit with helpful error."""
-        with patch("settings.get_credential", return_value=""):
-            with patch("cli._load_env"):
-                with patch("sys.argv", ["cli.py", "transcribe", "--url", "http://x", "--provider", "groq"]):
-                    with patch("builtins.print") as mock_print:
-                        code = main()
-                        self.assertEqual(code, 1)
-                        output = mock_print.call_args[0][0]
-                        result = json.loads(output)
-                        self.assertIn("GROQ_API_KEY", result["error"])
-                        self.assertIn("settings --set-groq-key", result["error"])
+        with patch("settings.get_credential", return_value=""), patch("cli._load_env"), patch("sys.argv", ["cli.py", "transcribe", "--url", "http://x", "--provider", "groq"]), patch("builtins.print") as mock_print:
+            code = main()
+            self.assertEqual(code, 1)
+            output = mock_print.call_args[0][0]
+            result = json.loads(output)
+            self.assertIn("GROQ_API_KEY", result["error"])
+            self.assertIn("settings --set-groq-key", result["error"])
 
     def test_summarize_missing_openai_key_error(self):
         """When no OpenAI key is set, exit with helpful error."""
         import tempfile
-        with patch("settings.get_credential", return_value=""):
-            with patch("cli._load_env"):
-                tf = tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False)
-                tf.write("# Test transcript")
-                tf.close()
-                try:
-                    with patch("sys.argv", ["cli.py", "summarize", "--transcript-file", tf.name]):
-                        with patch("builtins.print") as mock_print:
-                            code = main()
-                            self.assertEqual(code, 1)
-                            output = mock_print.call_args[0][0]
-                            result = json.loads(output)
-                            self.assertIn("OPENAI_API_KEY", result["error"])
-                            self.assertIn("settings --set-openai-key", result["error"])
-                finally:
-                    os.unlink(tf.name)
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as tf:
+            tf.write("# Test transcript")
+        try:
+            with (
+                patch("settings.get_credential", return_value=""),
+                patch("cli._load_env"),
+                patch("sys.argv", ["cli.py", "summarize", "--transcript-file", tf.name]),
+                patch("builtins.print") as mock_print,
+            ):
+                code = main()
+                self.assertEqual(code, 1)
+                output = mock_print.call_args[0][0]
+                result = json.loads(output)
+                self.assertIn("OPENAI_API_KEY", result["error"])
+                self.assertIn("settings --set-openai-key", result["error"])
+        finally:
+            os.unlink(tf.name)
 
 
 if __name__ == "__main__":
