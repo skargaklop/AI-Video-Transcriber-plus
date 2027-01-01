@@ -445,6 +445,7 @@ async def _run_transcribe(args) -> dict:
         transcription_sources_raw=source_csv,
         merge_mode_raw=merge_mode,
         merge_primary_source=merge_primary_source,
+        use_local_ytdlp_settings=True,
     )
 
     task_data = backend_main.tasks.get(task_id, {})
@@ -608,7 +609,7 @@ def cmd_tasks(args) -> dict:
 
 
 def cmd_settings(args) -> dict:
-    from settings import get_masked_settings, load_settings, mask_credential, save_settings
+    from settings import LOCAL_ONLY_SETTINGS, get_masked_settings, load_settings, mask_credential, save_settings
 
     if getattr(args, "show", False):
         return get_masked_settings()
@@ -628,6 +629,8 @@ def cmd_settings(args) -> dict:
         if key not in current:
             return {"error": f"Unknown setting: {key}", "exit_code": 2}
         save_settings({key: value})
+        if key in LOCAL_ONLY_SETTINGS:
+            return {"updated": key}
         return {key: mask_credential(value) if "key" in key else value}
 
     if getattr(args, "set_groq_key", False):

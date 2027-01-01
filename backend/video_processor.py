@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -11,6 +12,8 @@ import yt_dlp
 import logging
 from pathlib import Path
 from typing import Any, Optional
+
+from settings import load_settings
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,7 @@ def ensure_ffmpeg_binary() -> str:
 def probe_duration_with_ffmpeg(audio_file: str, ffmpeg_path: str) -> float:
     try:
         proc = subprocess.run(
-            [ffmpeg_path, "-i", audio_file, "-f", "null", "-"],
+            [ffmpeg_path, "-hide_banner", "-i", audio_file],
             check=False,
             capture_output=True,
             text=True,
@@ -216,25 +219,73 @@ def resolve_media_redirect_url(
         return open_url("GET")
 
 
+class SubtitleAcquisitionError(RuntimeError):
+    """The subtitle operation failed; caption availability is not established."""
+
+
+def _ytdlp_base_opts(use_local_settings: bool) -> dict[str, Any]:
+    opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "noplaylist": True}
+    if not use_local_settings:
+        return opts
+    settings = load_settings()
+    browser = settings["ytdlp_cookies_from_browser"]
+    cookie_file = settings["ytdlp_cookie_file"]
+    if not isinstance(browser, str) or not isinstance(cookie_file, str):
+        raise ValueError("yt-dlp cookie settings must be strings in settings.json.")
+    if browser.strip() and cookie_file.strip():
+        raise ValueError("Set only one yt-dlp cookie source in settings.json.")
+    if browser.strip():
+        opts["cookiesfrombrowser"] = (browser.strip().lower(),)
+    if cookie_file.strip():
+        opts["cookiefile"] = str(Path(cookie_file.strip()).expanduser())
+    args = settings["ytdlp_extractor_args"]
+    if isinstance(args, str):
+        try:
+            args = json.loads(args) if args.strip() else {}
+        except json.JSONDecodeError:
+            raise ValueError("ytdlp_extractor_args must be a valid JSON object.") from None
+    if not isinstance(args, dict) or any(
+        not isinstance(values, dict)
+        or any(
+            not isinstance(items, list) or not all(isinstance(item, str) for item in items)
+            for items in values.values()
+        )
+        for values in args.values()
+    ):
+        raise ValueError("ytdlp_extractor_args must map extractors to options with lists of strings.")
+    if args:
+        opts["extractor_args"] = args
+    return opts
+
+
+def _subtitle_failure_detail(exc: Exception) -> str:
+    # Do not expose signed URLs, extractor tokens, or browser profile paths in task errors.
+    if isinstance(exc, ValueError) and str(exc).startswith(("yt-dlp cookie settings", "Set only one yt-dlp", "ytdlp_extractor_args")):
+        return str(exc)
+    reason = str(exc).lower()
+    if "sign in to confirm" in reason or "not a bot" in reason:
+        return "The platform requires sign-in. Verify access or use a local audio file."
+    status = re.search(r"\b(?:http error|status code:?)[ ]+(\d{3})\b", reason)
+    if status:
+        return f"The platform returned HTTP {status[1]}. Retry later or use a local audio file."
+    return "Could not retrieve subtitles. Check platform access or use a local audio file."
+
+
 class VideoProcessor:
     """Video processor, uses yt-dlp to get subtitles and direct audio URL."""
-    
-    def __init__(self):
-        self.ydl_opts = {
-            'format': 'bestaudio/best',
-            'outtmpl': '%(title)s.%(ext)s',
-            'quiet': True,
-            'no_warnings': True,
-            'noplaylist': True,
-        }
-    
+
+    # The unauthenticated web API must not inherit the operator's browser session.
+    def __init__(self, *, use_local_ytdlp_settings: bool = False):
+        self.use_local_ytdlp_settings = use_local_ytdlp_settings
+
     async def fetch_subtitles(self, url: str, output_dir: Path) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
         """
         Try to get subtitle text from the platform first, which is much faster than downloading audio.
 
         Returns:
-            (subtitle_markdown, video_title, language_code)
-            subtitle_markdown is None means no subtitles available.
+            (subtitle_markdown, video_title, language_code, transcript_source).
+            Missing markdown means the probe found no speech captions.
+            A failed probe, download, or parse raises SubtitleAcquisitionError.
         """
         import asyncio
 
@@ -242,12 +293,15 @@ class VideoProcessor:
         unique_id = str(uuid.uuid4())[:8]
         sub_dir = output_dir / f"subs_{unique_id}"
 
+        stage = "probe_failed"
         try:
             # 1. Fast probe: get video info and subtitle availability without downloading anything
-            check_opts = {"quiet": True, "no_warnings": True, "noplaylist": True}
-            with yt_dlp.YoutubeDL(check_opts) as ydl:
+            base_opts = _ytdlp_base_opts(self.use_local_ytdlp_settings)
+            with yt_dlp.YoutubeDL(dict(base_opts)) as ydl:
                 info = await asyncio.to_thread(ydl.extract_info, url, False)
 
+            if not isinstance(info, dict):
+                raise SubtitleAcquisitionError("probe_failed: The platform returned no video metadata.")
             video_title = info.get("title", "unknown")
             manual_subs: dict = info.get("subtitles") or {}
             auto_caps: dict = info.get("automatic_captions") or {}
@@ -276,17 +330,16 @@ class VideoProcessor:
             )
 
             # 2. Download subtitles only, skip audio/video
+            stage = "download_failed"
             sub_dir.mkdir(exist_ok=True)
             dl_opts = {
+                **base_opts,
                 "writesubtitles": prefer_manual,
                 "writeautomaticsub": not prefer_manual,
                 "subtitlesformat": "vtt/srt/best",
                 "subtitleslangs": [prefer_lang],
                 "skip_download": True,
                 "outtmpl": str(sub_dir / "sub.%(ext)s"),
-                "quiet": True,
-                "no_warnings": True,
-                "noplaylist": True,
             }
             with yt_dlp.YoutubeDL(dl_opts) as ydl:
                 await asyncio.to_thread(ydl.download, [url])
@@ -294,8 +347,7 @@ class VideoProcessor:
             # 3. Find downloaded subtitle files
             sub_files = list(sub_dir.glob("*.vtt")) + list(sub_dir.glob("*.srt"))
             if not sub_files:
-                logger.warning("Subtitle file not found after download, falling back to Groq URL transcription")
-                return None, video_title, None, None
+                raise SubtitleAcquisitionError("download_failed: No subtitle file was downloaded.")
 
             sub_file = sub_files[0]
 
@@ -304,29 +356,27 @@ class VideoProcessor:
             file_lang = stem_parts[-1] if len(stem_parts) > 1 else prefer_lang
 
             # 4. Parse subtitle file
+            stage = "parse_failed"
             if sub_file.suffix == ".vtt":
                 entries = self._parse_vtt(str(sub_file))
             else:
                 entries = self._parse_srt(str(sub_file))
 
             if not entries:
-                logger.warning("Subtitle parse result is empty, falling back to Groq URL transcription")
-                return None, video_title, None, None
+                raise SubtitleAcquisitionError("parse_failed: The subtitle file has no readable cues.")
 
             # 5. Format to Markdown compatible with Whisper output
             formatted = self._format_subtitle_entries(entries, file_lang, chapters=info.get("chapters") or [])
             logger.info(f"Subtitle acquired successfully: lang={file_lang}, {len(entries)} entries")
             return formatted, video_title, file_lang, transcript_source
 
-        except Exception as e:
-            logger.warning(f"Subtitle acquisition failed (falling back to Groq URL transcription): {e}")
-            return None, None, None, None
+        except SubtitleAcquisitionError:
+            raise
+        except (yt_dlp.utils.YoutubeDLError, OSError, ValueError) as exc:
+            raise SubtitleAcquisitionError(f"{stage}: {_subtitle_failure_detail(exc)}") from None
         finally:
             if sub_dir.exists():
-                try:
-                    shutil.rmtree(str(sub_dir))
-                except Exception:
-                    pass
+                shutil.rmtree(sub_dir, ignore_errors=True)
 
     # ------------------------------------------------------------------
     # Subtitle parsing helper methods
@@ -515,10 +565,8 @@ class VideoProcessor:
         import asyncio
 
         ydl_opts = {
+            **_ytdlp_base_opts(self.use_local_ytdlp_settings),
             "format": "bestaudio[ext=m4a]/bestaudio/best",
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
             "skip_download": True,
         }
 
@@ -583,8 +631,11 @@ class VideoProcessor:
             unique_id = str(uuid.uuid4())[:8]
             output_template = str(output_dir / f"audio_{unique_id}.%(ext)s")
 
-            ydl_opts = self.ydl_opts.copy()
-            ydl_opts['outtmpl'] = output_template
+            ydl_opts = {
+                **_ytdlp_base_opts(self.use_local_ytdlp_settings),
+                "format": "bestaudio/best",
+                "outtmpl": output_template,
+            }
 
             logger.info("Downloading audio for local transcription: %s", url)
 
@@ -606,7 +657,7 @@ class VideoProcessor:
                 raise Exception('Audio file was not downloaded')
 
             ffmpeg_path = ensure_ffmpeg_binary()
-            audio_file = str(output_dir / f"audio_{unique_id}.m4a")
+            audio_file = str(output_dir / f"audio_{unique_id}_normalized.m4a")
             convert_cmd = [
                 ffmpeg_path,
                 '-y',
@@ -640,6 +691,7 @@ class VideoProcessor:
                     fixed_path,
                 ]
                 subprocess.run(fix_cmd, check=True, capture_output=True, text=True)
+                Path(audio_file).unlink(missing_ok=True)
                 audio_file = fixed_path
 
             if source_audio_file != audio_file and os.path.exists(source_audio_file):
@@ -668,11 +720,9 @@ class VideoProcessor:
         unique_id = str(uuid.uuid4())[:8]
         output_template = str(output_dir / f"upload_audio_{unique_id}.%(ext)s")
         ydl_opts = {
+            **_ytdlp_base_opts(self.use_local_ytdlp_settings),
             "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio/best",
             "outtmpl": output_template,
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
         }
 
         try:
@@ -703,7 +753,7 @@ class VideoProcessor:
             Video information dictionary
         """
         try:
-            with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
+            with yt_dlp.YoutubeDL(_ytdlp_base_opts(self.use_local_ytdlp_settings)) as ydl:
                 info = ydl.extract_info(url, download=False)
                 return {
                     'title': info.get('title', ''),

@@ -1,7 +1,10 @@
 import asyncio
 import json
 import logging
+import math
 import mimetypes
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 import uuid
@@ -9,11 +12,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from settings import groq_chunk_duration_seconds
+from video_processor import ensure_ffmpeg_binary, probe_duration_with_ffmpeg
+
 
 logger = logging.getLogger(__name__)
 
 GROQ_TRANSCRIPTIONS_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
 DEFAULT_GROQ_MODEL = "whisper-large-v3-turbo"
+GROQ_UPLOAD_TARGET_BYTES = 24_000_000
 
 
 class GroqTranscriptionError(Exception):
@@ -217,24 +224,58 @@ class GroqURLTranscriber:
         language: str = "",
         prompt: str = "",
     ) -> dict[str, Any]:
-        payload = prepare_groq_file_payload(
-            audio_file=audio_file,
-            model=self.model,
-            language=language,
-            prompt=prompt,
-        )
-        response = await asyncio.to_thread(self._post, payload)
-        markdown = format_transcription_markdown(response, fallback_language=language)
-        detected_language = ""
-        if isinstance(response, dict):
-            detected_language = str(response.get("language") or language or "")
-
+        try:
+            limit = groq_chunk_duration_seconds()
+        except ValueError as exc:
+            raise GroqTranscriptionError(str(exc)) from exc
+        response = await asyncio.to_thread(self._transcribe_file, Path(audio_file), limit, language, prompt)
         return {
             "raw": response,
-            "markdown": markdown,
-            "language": detected_language,
+            "markdown": format_transcription_markdown(response, fallback_language=language),
+            "language": str(response.get("language") or language) if isinstance(response, dict) else "",
             "model": self.model,
         }
+
+    def _transcribe_file(self, audio: Path, limit: int, language: str, prompt: str) -> Any:
+        def upload(path: Path) -> Any:
+            return self._post(prepare_groq_file_payload(path, self.model, language, prompt))
+
+        try:
+            ffmpeg = ensure_ffmpeg_binary()
+            duration = probe_duration_with_ffmpeg(str(audio), ffmpeg)
+            if not duration:
+                raise GroqTranscriptionError("Cannot determine audio duration. Convert the input to WAV or M4A and retry.")
+            if duration <= limit and audio.stat().st_size <= GROQ_UPLOAD_TARGET_BYTES:
+                return upload(audio)
+
+            logger.info("Preparing %.2fs of audio for Groq uploads of up to %ss", duration, limit)
+            combined: dict[str, Any] = {"duration": duration, "segments": [], "language": ""}
+            with tempfile.TemporaryDirectory(prefix="avt-groq-") as tmp:
+                part = Path(tmp) / "chunk.m4a"
+                for offset in range(0, math.ceil(duration), limit):
+                    subprocess.run(
+                        [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                         "-ss", str(offset), "-i", str(audio), "-t", str(limit),
+                         "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "aac",
+                         "-b:a", "64k", str(part)],
+                        check=True, capture_output=True,
+                    )
+                    result = upload(part)
+                    data = result if isinstance(result, dict) else {"text": result}
+                    combined["language"] = combined["language"] or data.get("language") or ""
+                    segments = data.get("segments") or []
+                    if not segments and data.get("text"):
+                        segments = [{"start": 0, "end": min(limit, duration - offset), "text": data["text"]}]
+                    for segment in segments:
+                        combined["segments"].append({
+                            **segment, "id": len(combined["segments"]),
+                            "start": float(segment["start"]) + offset,
+                            "end": float(segment["end"]) + offset,
+                        })
+            combined["text"] = " ".join(segment["text"].strip() for segment in combined["segments"])
+            return combined
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise GroqTranscriptionError("Could not prepare the audio for Groq. Check ffmpeg and the input file, then retry.") from exc
 
     def _post(self, payload: dict[str, Any]) -> Any:
         encoded, content_type = build_multipart_form_data(payload)
