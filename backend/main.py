@@ -15,7 +15,7 @@ import json
 import re
 import openai
 
-from video_processor import VideoProcessor
+from video_processor import SubtitleAcquisitionError, VideoProcessor
 from groq_transcriber import (
     DEFAULT_GROQ_MODEL,
     GroqTranscriptionError,
@@ -44,10 +44,15 @@ from transcript_merge import (
     resolve_merge_credentials,
     build_raw_bundle,
 )
-from settings import get_credential, get_masked_settings, save_settings
+from settings import (
+    LOCAL_ONLY_SETTINGS,
+    get_credential,
+    get_masked_settings,
+    groq_chunk_duration_seconds,
+    save_settings,
+)
 from source_registry import (
     SOURCE_DISPLAY_NAMES,
-    VALID_SOURCES,
     normalize_source_result,
     parse_transcription_sources,
     resolve_merge_mode,
@@ -700,6 +705,7 @@ async def _run_local_transcription(
     try_subtitles_first: bool = True,
     source_file_path: str = "",
     source_title: str = "",
+    processor: VideoProcessor,
 ) -> dict:
     install_constraints = backend_install_constraints(local_backend)
     dependency_stage_code = (
@@ -745,9 +751,7 @@ async def _run_local_transcription(
         audio_path = source_file_path
         video_title = source_title or Path(source_file_path).stem or "uploaded-audio"
     else:
-        audio_path, video_title = await video_processor.download_and_convert(
-            url, TEMP_DIR
-        )
+        audio_path, video_title = await processor.download_and_convert(url, TEMP_DIR)
     backend_audio_path = audio_path
     try:
         await _push_task_update(
@@ -855,6 +859,10 @@ async def update_settings(request: Request):
         data = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON body")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Settings must be a JSON object.")
+    if LOCAL_ONLY_SETTINGS.intersection(data):
+        raise HTTPException(status_code=400, detail="Configure yt-dlp options in local settings.json only.")
     save_settings(data)
     return get_masked_settings()
 
@@ -1193,8 +1201,11 @@ async def process_video_task(
     summary_api_key: str = "",
     summary_base_url: str = "",
     summary_model: str = "",
+    *,
+    use_local_ytdlp_settings: bool = False,
 ):
     """Asynchronously process a transcription task."""
+    processor = VideoProcessor(use_local_ytdlp_settings=True) if use_local_ytdlp_settings else video_processor
     try:
         requested_provider = (transcription_provider or "groq").strip().lower()
         if requested_provider not in {"groq", "local", "local_api"}:
@@ -1416,6 +1427,7 @@ async def process_video_task(
         save_tasks(tasks)
         await asyncio.sleep(0.1)
 
+        subtitle_error = None
         if using_uploaded_file:
             subtitle_text, sub_title, sub_lang, subtitle_source = None, None, None, None
             await _push_task_update(
@@ -1433,14 +1445,23 @@ async def process_video_task(
                 stage_code="subtitle_skipped",
             )
         else:
-            subtitle_result = await video_processor.fetch_subtitles(url, TEMP_DIR)
-            if len(subtitle_result) == 3:
-                subtitle_text, sub_title, sub_lang = subtitle_result
-                subtitle_source = "youtube_manual_subtitles"
+            try:
+                subtitle_result = await processor.fetch_subtitles(url, TEMP_DIR)
+            except SubtitleAcquisitionError as exc:
+                subtitle_error = str(exc)
+                subtitle_text, sub_title, sub_lang, subtitle_source = None, None, None, None
             else:
-                subtitle_text, sub_title, sub_lang, subtitle_source = subtitle_result
+                if len(subtitle_result) == 3:
+                    subtitle_text, sub_title, sub_lang = subtitle_result
+                    subtitle_source = "youtube_manual_subtitles"
+                else:
+                    subtitle_text, sub_title, sub_lang, subtitle_source = subtitle_result
 
-        warnings: list[str] = []
+        platform_error = subtitle_error or "no_captions: Platform subtitles requested but none found."
+        warnings = []
+        if subtitle_error and not is_new_style_source:
+            warnings.append(f"Subtitle acquisition failed: {subtitle_error}")
+        tasks[task_id]["warnings"] = warnings
         local_backend_used = None
         local_model_used = None
         used_local_fallback_flag = False
@@ -1524,9 +1545,11 @@ async def process_video_task(
                 else:
                     platform_result = normalize_source_result(
                         "platform",
-                        error="Platform subtitles requested but none found.",
+                        error=platform_error,
                     )
                     multi_source_results.append(platform_result)
+                    warnings.append(f"platform failed: {platform_error}")
+                tasks[task_id]["source_statuses"] = _build_source_statuses(multi_sources, multi_source_results)
 
             # Prepare audio for non-platform sources
             non_platform_sources = [s for s in multi_sources if s != "platform"]
@@ -1543,7 +1566,7 @@ async def process_video_task(
                         (
                             audio_path,
                             dl_title,
-                        ) = await video_processor.download_and_convert(url, TEMP_DIR)
+                        ) = await processor.download_and_convert(url, TEMP_DIR)
                         if dl_title:
                             _ms_video_title[0] = dl_title
 
@@ -1614,7 +1637,7 @@ async def process_video_task(
                                     )
                                 else:
                                     audio_info = (
-                                        await video_processor.extract_audio_url(url)
+                                        await processor.extract_audio_url(url)
                                     )
                                     if audio_info.get("title"):
                                         _ms_video_title[0] = audio_info["title"]
@@ -1722,6 +1745,7 @@ async def process_video_task(
                     f"{r['source_id']}: {'; '.join(r['errors'])}"
                     for r in failed_sources
                 )
+                tasks[task_id]["source_statuses"] = _build_source_statuses(multi_sources, multi_source_results)
                 raise Exception(
                     f"All selected transcription sources failed. {errors_detail}"
                 )
@@ -1898,6 +1922,7 @@ async def process_video_task(
                     warnings.extend(
                         f"{r['source_id']} failed: {'; '.join(r.get('errors', []))}"
                         for r in failed_sources
+                        if r["source_id"] != "platform"
                     )
 
         elif is_single_new_style:
@@ -1918,7 +1943,10 @@ async def process_video_task(
                     )
                     transcription_provider_used = "platform"
                 else:
-                    raise Exception("Platform subtitles requested but none found.")
+                    tasks[task_id]["source_statuses"] = _build_source_statuses(
+                        multi_sources, [normalize_source_result("platform", error=platform_error)]
+                    )
+                    raise RuntimeError(platform_error)
             else:
                 # Non-platform single source: download audio and transcribe
                 ss_stage_steps = _make_stage_steps(
@@ -1949,7 +1977,7 @@ async def process_video_task(
                 if using_uploaded_file:
                     _ms_video_title[0] = display_source_title or "unknown"
                 else:
-                    audio_path, dl_title = await video_processor.download_and_convert(
+                    audio_path, dl_title = await processor.download_and_convert(
                         url, TEMP_DIR
                     )
                     if dl_title:
@@ -1967,24 +1995,28 @@ async def process_video_task(
                     if not groq_api_key:
                         raise Exception("Groq source selected but no API key provided.")
                     groq_transcriber = GroqURLTranscriber(groq_api_key, groq_model)
-                    if using_uploaded_file or hasattr(
-                        groq_transcriber, "transcribe_file"
-                    ):
-                        groq_result = await groq_transcriber.transcribe_file(
-                            audio_path,
-                            language=groq_language,
-                            prompt=_build_groq_prompt(groq_prompt, _ms_video_title[0]),
-                        )
-                    else:
-                        extract = await video_processor.extract_audio_url(url)
-                        groq_url = extract.get("audio_url", "")
-                        if extract.get("title"):
-                            _ms_video_title[0] = extract["title"]
-                        groq_result = await groq_transcriber.transcribe_url(
-                            groq_url,
-                            language=groq_language,
-                            prompt=_build_groq_prompt(groq_prompt, _ms_video_title[0]),
-                        )
+                    try:
+                        if using_uploaded_file or hasattr(groq_transcriber, "transcribe_file"):
+                            groq_result = await groq_transcriber.transcribe_file(
+                                audio_path,
+                                language=groq_language,
+                                prompt=_build_groq_prompt(groq_prompt, _ms_video_title[0]),
+                            )
+                        else:
+                            extract = await processor.extract_audio_url(url)
+                            if extract.get("title"):
+                                _ms_video_title[0] = extract["title"]
+                            groq_result = await groq_transcriber.transcribe_url(
+                                extract.get("audio_url", ""),
+                                language=groq_language,
+                                prompt=_build_groq_prompt(groq_prompt, _ms_video_title[0]),
+                            )
+                    finally:
+                        if audio_path and not using_uploaded_file:
+                            try:
+                                Path(audio_path).unlink(missing_ok=True)
+                            except OSError:
+                                logger.warning("Could not clean up the temporary Groq audio file.")
                     src_result = normalize_source_result(
                         "groq",
                         result=_apply_title_entity_corrections_to_result(
@@ -1998,11 +2030,6 @@ async def process_video_task(
                     )
                     local_model_used = groq_model or "whisper-large-v3"
                     transcription_provider_used = "groq"
-                    if audio_path and Path(audio_path).exists():
-                        try:
-                            Path(audio_path).unlink(missing_ok=True)
-                        except Exception:
-                            pass
                 elif src_id in ("local_whisper", "local_parakeet"):
                     backend = "whisper" if src_id == "local_whisper" else "parakeet"
                     prepped = ensure_backend_audio_file(audio_path, backend, TEMP_DIR)
@@ -2123,7 +2150,7 @@ async def process_video_task(
             audio_path = source_file_path
             video_title = display_source_title or "unknown"
             if not using_uploaded_file:
-                audio_path, video_title = await video_processor.download_and_convert(
+                audio_path, video_title = await processor.download_and_convert(
                     url, TEMP_DIR
                 )
 
@@ -2307,6 +2334,7 @@ async def process_video_task(
                 local_model_preset=local_model_preset,
                 local_model_id=local_model_id,
                 local_language=normalized_local_language,
+                processor=processor,
                 stage_flow="local",
                 try_subtitles_first=should_try_subtitles,
                 source_file_path=source_file_path,
@@ -2319,7 +2347,7 @@ async def process_video_task(
             ) or _extract_detected_language(raw_script, normalized_local_language)
             transcript_source = "local_audio_file"
             transcription_provider_used = "local"
-            warnings = list(local_result.get("warnings") or [])
+            warnings.extend(local_result.get("warnings") or [])
             local_backend_used = normalized_local_backend
             local_model_used = (
                 local_result.get("resolved_model_id") or local_resolved_model_id
@@ -2372,7 +2400,7 @@ async def process_video_task(
                     (
                         audio_file,
                         video_title,
-                    ) = await video_processor.download_and_convert(url, TEMP_DIR)
+                    ) = await processor.download_and_convert(url, TEMP_DIR)
                 await _push_task_update(
                     task_id,
                     progress=68,
@@ -2419,6 +2447,7 @@ async def process_video_task(
             groq_result = None
             video_title = display_source_title or "unknown"
             last_media_error = None
+            download_for_duration = False
             transcript_source = "groq_audio_url"
             groq_failure_for_local_fallback = None
 
@@ -2455,7 +2484,7 @@ async def process_video_task(
                     await _push_task_update(
                         task_id,
                         progress=25,
-                        message="No subtitles found; resolving audio URL for Groq...",
+                        message="Resolving audio URL for Groq transcription...",
                         stage_flow="groq",
                         stage_steps=_make_stage_steps(
                             *(
@@ -2480,8 +2509,12 @@ async def process_video_task(
                                 stage_code="retrying_groq_audio_url",
                             )
 
-                        audio_info = await video_processor.extract_audio_url(url)
+                        audio_info = await processor.extract_audio_url(url)
                         video_title = audio_info.get("title") or video_title
+                        duration = audio_info.get("duration")
+                        if not duration or duration > groq_chunk_duration_seconds():
+                            download_for_duration = True
+                            break
 
                         await _push_task_update(
                             task_id,
@@ -2509,13 +2542,17 @@ async def process_video_task(
                                 break
                             raise
 
-                    if groq_result is None and last_media_error:
+                    if groq_result is None and (download_for_duration or last_media_error):
                         audio_file = ""
                         try:
                             await _push_task_update(
                                 task_id,
                                 progress=62,
-                                message="Groq could not fetch the media URL; downloading audio locally for file upload...",
+                                message=(
+                                    "Downloading audio to enforce Groq's upload duration limit..."
+                                    if download_for_duration
+                                    else "Groq could not fetch the media URL; downloading audio locally for file upload..."
+                                ),
                                 stage_flow="groq_file_fallback",
                                 stage_steps=_make_stage_steps(
                                     *(
@@ -2533,13 +2570,13 @@ async def process_video_task(
                                 stage_code="downloading_groq_fallback_audio",
                             )
 
-                            if hasattr(video_processor, "download_audio_for_upload"):
+                            if hasattr(processor, "download_audio_for_upload"):
                                 download_for_upload = (
-                                    video_processor.download_audio_for_upload
+                                    processor.download_audio_for_upload
                                 )
                             else:
                                 download_for_upload = (
-                                    video_processor.download_and_convert
+                                    processor.download_and_convert
                                 )
                             audio_file, downloaded_title = await download_for_upload(
                                 url, TEMP_DIR
@@ -2560,6 +2597,8 @@ async def process_video_task(
                             )
                             transcript_source = "groq_audio_file"
                         except Exception as file_error:
+                            if download_for_duration:
+                                raise GroqTranscriptionError(f"Groq audio upload failed: {file_error}") from file_error
                             raise GroqTranscriptionError(
                                 _format_groq_transcription_error(
                                     last_media_error,
@@ -2636,6 +2675,7 @@ async def process_video_task(
                     local_model_preset=local_model_preset,
                     local_model_id=local_model_id,
                     local_language=normalized_local_language,
+                    processor=processor,
                     stage_flow="groq_local_file_fallback"
                     if using_uploaded_file
                     else "groq_local_fallback",
@@ -2650,7 +2690,7 @@ async def process_video_task(
                 ) or _extract_detected_language(raw_script, normalized_local_language)
                 transcript_source = "local_audio_file"
                 transcription_provider_used = "local"
-                warnings = list(local_result.get("warnings") or [])
+                warnings.extend(local_result.get("warnings") or [])
                 local_backend_used = normalized_local_backend
                 local_model_used = (
                     local_result.get("resolved_model_id") or local_resolved_model_id

@@ -569,7 +569,7 @@ def build_raw_bundle(
         for w in warnings:
             report_lines.append(f"- {w}")
 
-    report_lines.append(f"\n## Summary\n")
+    report_lines.append("\n## Summary\n")
     report_lines.append(f"- Selected: {len(selected_sources)}")
     report_lines.append(f"- Completed: {len(successful)}")
     report_lines.append(f"- Failed: {len(failed)}")

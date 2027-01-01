@@ -174,6 +174,7 @@ Use `--prod` for long jobs so hot reload does not interrupt the SSE progress str
 
 - Best when you want cloud transcription
 - Supports direct file upload and URL-based flows
+- Splits long audio automatically and rejoins the transcript with timestamps relative to the original recording. Set `groq_chunk_duration_seconds` in `settings.json` (default `1140`, range `1`–`1200`), or run `python cli.py settings --set groq_chunk_duration_seconds=900`. This controls upload length, not your account quota.
 - Can fall back to the selected local backend on eligible failures
 
 ### Local
@@ -282,6 +283,12 @@ That is possible on CPU workloads. Prefer Whisper locally if RAM pressure matter
 ### Groq cannot retrieve the media URL
 
 Signed media URLs can expire or redirect. Retry the job, use subtitle-first mode, or use a local file instead.
+
+### Platform subtitle probe failed
+
+`no_captions` means the probe completed without finding captions. `probe_failed`, `download_failed`, and `parse_failed` mean the app could not get usable captions; the error is not proof that captions are absent.
+
+The CLI uses anonymous yt-dlp requests by default. For content you can access with your own account, set either `ytdlp_cookies_from_browser` (for example, `"chrome"`) or `ytdlp_cookie_file` (a local yt-dlp-compatible cookie file) in `settings.json`. `ytdlp_extractor_args` optionally accepts a JSON object mapping extractor names to option names and lists of strings. Keep this file and any cookie files private. The web API does not use these local CLI options.
 
 ### Where are local files saved
 

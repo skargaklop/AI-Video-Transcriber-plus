@@ -876,7 +876,7 @@ class MultiSourceOrchestrationTests(unittest.TestCase):
                 return None, "Compat Groq", None, None
 
             async def extract_audio_url(self, url):
-                return {"title": "Compat Groq", "audio_url": "https://media.example/compat.m4a"}
+                return {"title": "Compat Groq", "audio_url": "https://media.example/compat.m4a", "duration": 60}
 
         class FakeGroq:
             async def transcribe_url(self, audio_url, language="", prompt=""):
@@ -910,6 +910,7 @@ class MultiSourceOrchestrationTests(unittest.TestCase):
                 return {
                     "title": "Compat Groq Stale Dual",
                     "audio_url": "https://media.example/compat-stale-dual.m4a",
+                    "duration": 60,
                 }
 
         class FakeGroq:
@@ -1468,7 +1469,7 @@ class MissingPlatformRecordingTests(unittest.TestCase):
         self.assertEqual(task["detected_language"], "ru")
         warnings_text = " | ".join(task.get("warnings", []))
         self.assertEqual(warnings_text.count("groq failed: context deadline exceeded"), 1)
-        self.assertEqual(warnings_text.count("platform failed: Platform subtitles requested but none found."), 1)
+        self.assertEqual(warnings_text.count("platform failed: no_captions: Platform subtitles requested but none found."), 1)
         self.assertIn("Primary source 'groq' was selected but failed or unavailable", warnings_text)
 
 

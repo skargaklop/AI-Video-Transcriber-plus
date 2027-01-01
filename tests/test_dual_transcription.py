@@ -231,6 +231,7 @@ class DualModeContractTests(unittest.TestCase):
                 return {
                     "title": "Dual Stale Flag",
                     "audio_url": "https://media.example/dual-stale-flag.m4a",
+                    "duration": 60,
                 }
 
         class FakeGroq:
@@ -351,7 +352,7 @@ class DualSettingsTests(unittest.TestCase):
                 save_settings(original)
 
     def test_merge_api_key_is_masked(self):
-        from settings import get_masked_settings, save_settings, load_settings, SETTINGS_FILE
+        from settings import get_masked_settings, save_settings, SETTINGS_FILE
         import json
 
         original = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}

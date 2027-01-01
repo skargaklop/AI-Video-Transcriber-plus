@@ -137,6 +137,7 @@ class PlanContractTests(unittest.TestCase):
                 return {
                     "title": "Forced Groq Video",
                     "audio_url": "https://media.example/forced.m4a",
+                    "duration": 60,
                 }
 
         class FakeGroq:
@@ -313,6 +314,7 @@ class PlanContractTests(unittest.TestCase):
                 return {
                     "title": "Retry Video",
                     "audio_url": f"https://media.example/audio-{self.extract_calls}.m4a",
+                    "duration": 60,
                 }
 
         class FakeGroq:
@@ -363,6 +365,7 @@ class PlanContractTests(unittest.TestCase):
                 return {
                     "title": "Fallback Video",
                     "audio_url": "https://media.example/fallback.m4a",
+                    "duration": 60,
                 }
 
             async def download_audio_for_upload(self, url, output_dir):
@@ -403,6 +406,34 @@ class PlanContractTests(unittest.TestCase):
         self.assertEqual(len(fake_groq.file_paths), 1)
         self.assertIn("Uploaded file transcription", task["transcript"])
 
+    def test_long_groq_url_downloads_audio_without_sending_direct_url(self):
+        class FakeVideoProcessor:
+            async def extract_audio_url(self, url):
+                return {"title": "Long video", "audio_url": "https://example.test/long.m4a", "duration": 1201}
+
+            async def download_audio_for_upload(self, url, output_dir):
+                audio_file = output_dir / "long.m4a"
+                audio_file.touch()
+                return str(audio_file), "Long video"
+
+        class FakeGroq:
+            async def transcribe_file(self, audio_file, language="", prompt=""):
+                assert Path(audio_file).is_file()
+                return {"markdown": "Joined transcription", "language": "en"}
+
+        task_id = "long-groq-task"
+        url = "https://youtu.be/long"
+        main.video_processor = FakeVideoProcessor()
+        main.tasks[task_id] = {"status": "processing", "url": url}
+        with patch.object(main, "GroqURLTranscriber", return_value=FakeGroq()):
+            asyncio.run(main.process_video_task(task_id, url, groq_api_key="test-key", skip_subtitles=True))
+
+        task = main.tasks[task_id]
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["transcript_source"], "groq_audio_file")
+        self.assertIn("Joined transcription", task["transcript"])
+        self.assertFalse((main.TEMP_DIR / "long.m4a").exists())
+
     def test_groq_media_fetch_error_reports_actionable_message_after_file_fallback_fails(self):
         class FakeVideoProcessor:
             async def fetch_subtitles(self, url, output_dir):
@@ -412,6 +443,7 @@ class PlanContractTests(unittest.TestCase):
                 return {
                     "title": "Blocked Video",
                     "audio_url": "https://media.example/blocked.m4a",
+                    "duration": 60,
                 }
 
             async def download_and_convert(self, url, output_dir):
@@ -696,6 +728,7 @@ class PlanContractTests(unittest.TestCase):
                 return {
                     "title": "Groq To Local Video",
                     "audio_url": "https://media.example/groq-local.m4a",
+                    "duration": 60,
                 }
 
             async def download_audio_for_upload(self, url, output_dir):
@@ -766,6 +799,7 @@ class PlanContractTests(unittest.TestCase):
                 return {
                     "title": "Invalid Groq Video",
                     "audio_url": "https://media.example/invalid-key.m4a",
+                    "duration": 60,
                 }
 
         class FakeGroq:

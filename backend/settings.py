@@ -7,6 +7,8 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SETTINGS_FILE = PROJECT_ROOT / "settings.json"
+GROQ_MAX_CHUNK_SECONDS = 1200
+LOCAL_ONLY_SETTINGS = frozenset({"ytdlp_cookies_from_browser", "ytdlp_cookie_file", "ytdlp_extractor_args"})
 
 DEFAULT_SETTINGS = {
     "groq_api_key": "",
@@ -15,6 +17,9 @@ DEFAULT_SETTINGS = {
     "groq_model": "whisper-large-v3-turbo",
     "groq_language": "",
     "groq_prompt": "",
+    "ytdlp_cookies_from_browser": "",
+    "ytdlp_cookie_file": "",
+    "ytdlp_extractor_args": "",
     "transcription_provider": "groq",
     "try_subtitles_first": True,
     "use_local_fallback": False,
@@ -69,6 +74,13 @@ def load_settings() -> dict:
     return result
 
 
+def groq_chunk_duration_seconds() -> int:
+    value = load_settings()["groq_chunk_duration_seconds"]
+    if type(value) is not int or not 1 <= value <= GROQ_MAX_CHUNK_SECONDS:
+        raise ValueError(f"Set groq_chunk_duration_seconds to a whole number from 1 to {GROQ_MAX_CHUNK_SECONDS} in settings.json.")
+    return value
+
+
 def save_settings(data: dict) -> dict:
     """Merge *data* with existing settings and write atomically."""
     with _write_lock:
@@ -107,6 +119,8 @@ def mask_credential(value: str) -> str:
 def get_masked_settings() -> dict:
     """Load settings and mask credential fields."""
     s = load_settings()
+    for key in LOCAL_ONLY_SETTINGS:
+        s.pop(key, None)
     s["groq_api_key"] = mask_credential(s.get("groq_api_key", ""))
     s["openai_api_key"] = mask_credential(s.get("openai_api_key", ""))
     s["merge_api_key"] = mask_credential(s.get("merge_api_key", ""))

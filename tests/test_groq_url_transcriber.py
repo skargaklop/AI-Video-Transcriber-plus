@@ -1,12 +1,18 @@
+import asyncio
 import sys
 import unittest
+import wave
+from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 from groq_transcriber import (  # noqa: E402
+    GroqURLTranscriber,
     MultipartFile,
     build_multipart_form_data,
     format_seconds,
@@ -102,6 +108,38 @@ class GroqTranscriberTests(unittest.TestCase):
         self.assertIn(b"Content-Type: audio/mp4", body)
         self.assertIn(b"fake-audio", body)
         self.assertIn(b'name="model"', body)
+
+
+class GroqChunkingTests(unittest.TestCase):
+    def test_real_ffmpeg_chunks_and_offsets(self):
+        with TemporaryDirectory() as directory:
+            audio = Path(directory) / "sample.wav"
+            buffer = BytesIO()
+            with wave.open(buffer, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                wav.writeframes(b"\x00\x00" * 40000)
+            audio.write_bytes(buffer.getvalue())
+            groq = GroqURLTranscriber("test-key")
+            sizes = []
+
+            def post(payload):
+                sizes.append(len(payload["file"].content))
+                return {
+                    "language": "en",
+                    "segments": [{"start": 0.1, "end": 0.4, "text": f"Part {len(sizes)}"}],
+                }
+
+            with (
+                patch("groq_transcriber.groq_chunk_duration_seconds", return_value=1),
+                patch.object(groq, "_post", side_effect=post),
+            ):
+                result = asyncio.run(groq.transcribe_file(audio))
+
+            self.assertEqual(len(sizes), 3)
+            self.assertTrue(all(0 < size < audio.stat().st_size for size in sizes))
+            self.assertEqual([s["start"] for s in result["raw"]["segments"]], [0.1, 1.1, 2.1])
+            self.assertEqual(result["raw"]["text"], "Part 1 Part 2 Part 3")
+            self.assertEqual(result["language"], "en")
 
 
 if __name__ == "__main__":
