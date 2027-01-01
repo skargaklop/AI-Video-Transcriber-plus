@@ -2,13 +2,16 @@ import asyncio
 import importlib
 import logging
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any
 
+from errors import TranscriptionError
 from groq_transcriber import format_seconds, format_transcription_markdown
 
-
 logger = logging.getLogger(__name__)
+
+RUNTIME_PROBE_ERRORS = (AttributeError, ImportError, OSError, RuntimeError)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PARAKEET_MODEL_CACHE_DIR = PROJECT_ROOT / "models" / "onnx_asr"
@@ -45,7 +48,7 @@ class ParakeetLocalTranscriber:
         try:
             if importlib_module.util.find_spec("onnxruntime") is not None:
                 onnxruntime = importlib_module.import_module("onnxruntime")
-                providers = set(getattr(onnxruntime, "get_available_providers", lambda: [])())
+                providers = set(getattr(onnxruntime, "get_available_providers", list)())
                 accelerated = {
                     "CUDAExecutionProvider",
                     "TensorrtExecutionProvider",
@@ -61,7 +64,7 @@ class ParakeetLocalTranscriber:
                 return "cpu"
             torch = importlib_module.import_module("torch")
             return "cuda" if getattr(torch.cuda, "is_available", lambda: False)() else "cpu"
-        except Exception:
+        except RUNTIME_PROBE_ERRORS:
             return "cpu"
 
     def _resolve_backend_model_name(self) -> str:
@@ -120,7 +123,7 @@ class ParakeetLocalTranscriber:
                     self.vad_enabled = False
                 self.model = model
                 return
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - onnx-asr load failures vary by backend
                 last_error = exc
                 if quantization == "int8":
                     logger.warning("Could not load Parakeet model %s with int8 quantization: %s", model_name, exc)
@@ -129,10 +132,10 @@ class ParakeetLocalTranscriber:
 
         raise ParakeetDependencyError(f"Failed to load ONNX Parakeet model '{model_name}': {last_error}")
 
-    async def transcribe(self, audio_path: str, language: Optional[str] = None) -> dict[str, Any]:
+    async def transcribe(self, audio_path: str, language: str | None = None) -> dict[str, Any]:
         audio_file = Path(audio_path)
         if not audio_file.exists():
-            raise Exception(f"Audio file does not exist: {audio_path}")
+            raise TranscriptionError(f"Audio file does not exist: {audio_path}")
 
         self._load_model()
         warnings = []

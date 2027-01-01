@@ -33,7 +33,7 @@ def parse_transcription_sources(value: str | list[str] | None) -> list[str]:
                 if isinstance(parsed, list):
                     raw = [s.strip().lower() for s in parsed if isinstance(s, str) and s.strip()]
                 else:
-                    raise ValueError("transcription_sources JSON must be an array")
+                    raise TypeError("transcription_sources JSON must be an array")
             except json.JSONDecodeError as e:
                 raise ValueError(f"transcription_sources is not valid JSON: {e}") from e
         else:

@@ -1,48 +1,39 @@
-from fastapi import FastAPI, HTTPException, Form, File, UploadFile, Request
+import asyncio
+import importlib
+import json
+import logging
+import os
+import re
+import threading
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated
+
+import aiofiles
+import openai
+from errors import TranscriptionError
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-import os
-import asyncio
-import logging
-import importlib
-import threading
-from datetime import datetime, timezone
-from pathlib import Path
-import aiofiles
-import uuid
-import json
-import re
-import openai
-
-from video_processor import SubtitleAcquisitionError, VideoProcessor
 from groq_transcriber import (
     DEFAULT_GROQ_MODEL,
     GroqTranscriptionError,
     GroqURLTranscriber,
 )
 from html_export import render_summary_html
-from local_api_transcriber import LocalAPITranscriber, LocalAPITranscriptionError
+from local_api_transcriber import LocalAPITranscriber
 from local_transcription import (
     DEFAULT_LOCAL_BACKEND,
+    LocalTranscriptionError,
     backend_dependencies_available,
     backend_install_constraints,
     ensure_backend_audio_file,
     ensure_backend_dependencies,
     get_local_capabilities,
-    LocalTranscriptionError,
     prepare_local_transcriber,
     resolve_local_model_id,
-)
-from summarizer import Summarizer
-from transcript_formatting import format_transcript_without_timecodes
-from transcript_merge import (
-    merge_transcripts_ai,
-    merge_transcripts_ai_n,
-    merge_transcripts_deterministic,
-    merge_transcripts_deterministic_n,
-    resolve_merge_credentials,
-    build_raw_bundle,
 )
 from settings import (
     LOCAL_ONLY_SETTINGS,
@@ -58,6 +49,17 @@ from source_registry import (
     resolve_merge_mode,
     resolve_sources_from_legacy,
 )
+from summarizer import Summarizer
+from transcript_formatting import format_transcript_without_timecodes
+from transcript_merge import (
+    build_raw_bundle,
+    merge_transcripts_ai,
+    merge_transcripts_ai_n,
+    merge_transcripts_deterministic,
+    merge_transcripts_deterministic_n,
+    resolve_merge_credentials,
+)
+from video_processor import SubtitleAcquisitionError, VideoProcessor
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -113,18 +115,17 @@ def load_tasks():
         if TASKS_FILE.exists():
             with open(TASKS_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
-    except Exception:
-        pass
+    except (OSError, ValueError) as exc:
+        logger.debug(f"Could not read the saved task state: {exc}")
     return {}
 
 
 def save_tasks(tasks_data):
     """Save task state"""
     try:
-        with tasks_lock:
-            with open(TASKS_FILE, "w", encoding="utf-8") as f:
-                json.dump(tasks_data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
+        with tasks_lock, open(TASKS_FILE, "w", encoding="utf-8") as f:
+            json.dump(tasks_data, f, ensure_ascii=False, indent=2)
+    except (OSError, TypeError, ValueError) as e:
         logger.error(f"Failed to save task state: {e}")
 
 
@@ -148,7 +149,7 @@ def _mark_unfinished_source_statuses_failed(task: dict, detail: str) -> bool:
 def _mark_incomplete_tasks_as_interrupted(tasks_data):
     """Mark persisted in-flight tasks as interrupted after app restart."""
     changed = False
-    interrupted_at = datetime.now(timezone.utc).isoformat()
+    interrupted_at = datetime.now(UTC).isoformat()
     task_error = "Task was interrupted by app restart. Start it again."
     summary_error = "Summary job was interrupted by app restart. Generate it again."
 
@@ -194,7 +195,7 @@ async def broadcast_task_update(task_id: str, task_data: dict):
             try:
                 await queue.put(json.dumps(task_data, ensure_ascii=False))
                 logger.debug(f"Message sent to queue: {task_id}")
-            except Exception as e:
+            except (asyncio.QueueFull, OSError, TypeError, ValueError) as e:
                 logger.warning(f"Failed to send message to queue: {e}")
                 connections_to_remove.append(queue)
 
@@ -550,13 +551,11 @@ def _is_groq_error_eligible_for_local_fallback(error: Exception) -> bool:
         "missing groq",
         "api key is required",
     )
-    if any(pattern in message for pattern in non_fallback_patterns):
-        return False
-    return True
+    return not any(pattern in message for pattern in non_fallback_patterns)
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _make_stage_steps(*codes: str) -> list[dict[str, str]]:
@@ -826,7 +825,7 @@ async def _run_local_transcription(
             if candidate and Path(candidate).exists():
                 try:
                     Path(candidate).unlink(missing_ok=True)
-                except Exception:
+                except OSError:
                     logger.debug(
                         "Could not remove temporary local transcription file: %s",
                         candidate,
@@ -857,7 +856,7 @@ async def update_settings(request: Request):
     """Accept JSON body, merge with existing settings, persist to settings.json."""
     try:
         data = await request.json()
-    except Exception:
+    except (ValueError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail="Invalid JSON body")
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="Settings must be a JSON object.")
@@ -886,7 +885,7 @@ async def list_models(
         # Sort by id for readability
         models.sort(key=lambda x: x["id"])
         return {"data": models}
-    except Exception as e:
+    except (openai.OpenAIError, OSError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -898,7 +897,7 @@ async def get_local_model_capabilities():
 @app.post("/api/process-video")
 async def process_video(
     url: str = Form(default=""),
-    audio_file: UploadFile | None = File(default=None),
+    audio_file: Annotated[UploadFile | None, File()] = None,
     summary_language: str = Form(default="zh"),
     api_key: str = Form(default=""),
     model_base_url: str = Form(default=""),
@@ -1153,11 +1152,11 @@ async def process_video(
         if source_file_path:
             Path(source_file_path).unlink(missing_ok=True)
         raise
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - endpoint boundary reports any failure as HTTP 500
         if source_file_path:
             Path(source_file_path).unlink(missing_ok=True)
-        logger.error(f"Error processing video: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
+        logger.error(f"Error processing video: {e!s}")
+        raise HTTPException(status_code=500, detail=f"Processing failed: {e!s}")
 
 
 async def process_video_task(
@@ -1209,7 +1208,7 @@ async def process_video_task(
     try:
         requested_provider = (transcription_provider or "groq").strip().lower()
         if requested_provider not in {"groq", "local", "local_api"}:
-            raise Exception(
+            raise TranscriptionError(
                 f"Unsupported transcription provider: {transcription_provider}"
             )
         using_uploaded_file = bool(source_file_path)
@@ -1224,7 +1223,7 @@ async def process_video_task(
             (local_backend or DEFAULT_LOCAL_BACKEND).strip().lower()
         )
         if normalized_local_backend not in {"whisper", "parakeet"}:
-            raise Exception(f"Unsupported local backend: {local_backend}")
+            raise TranscriptionError(f"Unsupported local backend: {local_backend}")
 
         # Resolve transcription sources: new multi-source or legacy provider/dual.
         # Hidden/stale UI fields can submit dual_local_transcription=true even
@@ -1238,7 +1237,7 @@ async def process_video_task(
             try:
                 multi_sources = parse_transcription_sources(transcription_sources_raw)
             except ValueError as e:
-                raise Exception(str(e))
+                raise TranscriptionError(str(e))
             effective_merge_mode = resolve_merge_mode(merge_use_ai, merge_mode_raw)
         elif effective_dual_local:
             multi_sources = ["local_whisper", "local_parakeet"]
@@ -1252,7 +1251,7 @@ async def process_video_task(
             effective_merge_mode = "system"
 
         if not multi_sources:
-            raise Exception("No transcription sources selected.")
+            raise TranscriptionError("No transcription sources selected.")
 
         is_new_style_source = bool(
             transcription_sources_raw and transcription_sources_raw.strip()
@@ -1264,7 +1263,7 @@ async def process_video_task(
             and effective_merge_mode == "system"
             and not _effective_merge_primary
         ):
-            raise Exception(
+            raise TranscriptionError(
                 "A primary source is required for system merge when multiple transcription sources are selected."
             )
         if (
@@ -1273,7 +1272,7 @@ async def process_video_task(
             and _effective_merge_primary
             and _effective_merge_primary not in multi_sources
         ):
-            raise Exception(
+            raise TranscriptionError(
                 "Primary source must be one of the selected transcription sources."
             )
 
@@ -1290,7 +1289,7 @@ async def process_video_task(
                 form_summary_model=summary_model,
             )
             if not preflight_creds["api_key"]:
-                raise Exception(
+                raise TranscriptionError(
                     "AI merge was requested but no API key could be resolved. "
                     "Provide a merge API key or a summary API key, or set "
                     "OPENAI_API_KEY / MERGE_API_KEY."
@@ -1304,9 +1303,7 @@ async def process_video_task(
         should_try_subtitles = bool(try_subtitles_first) and not using_uploaded_file
         if explicit_platform_source:
             should_try_subtitles = True
-        elif is_multi_source and "platform" not in multi_sources:
-            should_try_subtitles = False
-        elif is_dual_mode:
+        elif is_multi_source and "platform" not in multi_sources or is_dual_mode:
             should_try_subtitles = False
         if skip_subtitles is not None and not explicit_platform_source:
             should_try_subtitles = (not skip_subtitles) and not using_uploaded_file
@@ -1672,7 +1669,7 @@ async def process_video_task(
                                 return source_id, result, None
 
                             return source_id, None, f"Unknown source: {source_id}"
-                        except Exception as e:
+                        except Exception as e:  # noqa: BLE001 - one source must not abort the others
                             return source_id, None, str(e)
 
                     source_tasks = [
@@ -1719,7 +1716,7 @@ async def process_video_task(
                         if candidate and Path(candidate).exists():
                             try:
                                 Path(candidate).unlink(missing_ok=True)
-                            except Exception:
+                            except OSError:
                                 logger.debug(
                                     "Could not remove multi-source temp file: %s",
                                     candidate,
@@ -1746,7 +1743,7 @@ async def process_video_task(
                     for r in failed_sources
                 )
                 tasks[task_id]["source_statuses"] = _build_source_statuses(multi_sources, multi_source_results)
-                raise Exception(
+                raise TranscriptionError(
                     f"All selected transcription sources failed. {errors_detail}"
                 )
 
@@ -1856,7 +1853,7 @@ async def process_video_task(
                             reasoning_effort=merge_creds["reasoning_effort"],
                         )
                         merge_strategy = "ai"
-                    except Exception as ai_err:
+                    except Exception as ai_err:  # noqa: BLE001 - LLM merge failure falls back to deterministic merge
                         logger.warning(
                             "AI merge failed, falling back to deterministic: %s", ai_err
                         )
@@ -1993,7 +1990,7 @@ async def process_video_task(
                 src_result = None
                 if src_id == "groq":
                     if not groq_api_key:
-                        raise Exception("Groq source selected but no API key provided.")
+                        raise TranscriptionError("Groq source selected but no API key provided.")
                     groq_transcriber = GroqURLTranscriber(groq_api_key, groq_model)
                     try:
                         if using_uploaded_file or hasattr(groq_transcriber, "transcribe_file"):
@@ -2066,8 +2063,11 @@ async def process_video_task(
                         if prepped and Path(prepped).exists():
                             try:
                                 Path(prepped).unlink(missing_ok=True)
-                            except Exception:
-                                pass
+                            except OSError:
+                                logger.debug(
+                                    "Could not remove temporary backend audio file: %s",
+                                    prepped,
+                                )
                         if (
                             audio_path
                             and Path(audio_path).exists()
@@ -2075,10 +2075,13 @@ async def process_video_task(
                         ):
                             try:
                                 Path(audio_path).unlink(missing_ok=True)
-                            except Exception:
-                                pass
+                            except OSError:
+                                logger.debug(
+                                    "Could not remove temporary audio file: %s",
+                                    audio_path,
+                                )
                 else:
-                    raise Exception(f"Unsupported single source: {src_id}")
+                    raise TranscriptionError(f"Unsupported single source: {src_id}")
 
                 if src_id != "platform":
                     await _push_task_update(
@@ -2089,7 +2092,7 @@ async def process_video_task(
                     )
 
             if src_result is None:
-                raise Exception(
+                raise TranscriptionError(
                     f"Single source '{src_id}' returned no transcript result."
                 )
 
@@ -2209,7 +2212,7 @@ async def process_video_task(
                 backend_names = ["whisper", "parakeet"]
                 for i, result in enumerate(dual_results):
                     if isinstance(result, Exception):
-                        raise Exception(
+                        raise TranscriptionError(
                             f"{backend_names[i]} transcription failed: {result}"
                         )
                 whisper_result, parakeet_result = dual_results
@@ -2247,7 +2250,7 @@ async def process_video_task(
                                 reasoning_effort=merge_creds["reasoning_effort"],
                             )
                             merge_strategy = "ai"
-                        except Exception as ai_err:
+                        except Exception as ai_err:  # noqa: BLE001 - LLM merge failure falls back to deterministic merge
                             logger.warning(
                                 "AI merge failed, falling back to deterministic: %s",
                                 ai_err,
@@ -2321,7 +2324,7 @@ async def process_video_task(
                     if candidate and Path(candidate).exists():
                         try:
                             Path(candidate).unlink(missing_ok=True)
-                        except Exception:
+                        except OSError:
                             logger.debug(
                                 "Could not remove dual temp file: %s", candidate
                             )
@@ -2354,11 +2357,11 @@ async def process_video_task(
             )
         elif requested_provider == "local_api":
             if not local_api_base_url.strip():
-                raise Exception(
+                raise TranscriptionError(
                     "Local API base URL is required when provider is local_api."
                 )
             if not local_api_model.strip():
-                raise Exception(
+                raise TranscriptionError(
                     "Local API model is required when provider is local_api."
                 )
 
@@ -2418,13 +2421,11 @@ async def process_video_task(
                     language=normalized_local_api_language,
                     prompt=(local_api_prompt or "").strip(),
                 )
-            except LocalAPITranscriptionError:
-                raise
             finally:
                 if audio_file:
                     try:
                         Path(audio_file).unlink(missing_ok=True)
-                    except Exception:
+                    except OSError:
                         logger.debug(
                             "Could not remove temporary local API transcription file: %s",
                             audio_file,
@@ -2439,7 +2440,7 @@ async def process_video_task(
             local_model_used = local_api_model.strip()
         else:
             if not groq_api_key.strip():
-                raise Exception(
+                raise TranscriptionError(
                     "Groq API key is required when provider is Groq and subtitles are unavailable."
                 )
 
@@ -2610,7 +2611,7 @@ async def process_video_task(
                             if audio_file:
                                 try:
                                     Path(audio_file).unlink(missing_ok=True)
-                                except Exception:
+                                except OSError:
                                     logger.debug(
                                         "Could not remove temporary audio file: %s",
                                         audio_file,
@@ -2822,36 +2823,33 @@ async def process_video_task(
         logger.info(f"Final status broadcast: {task_id}")
 
         processing_urls.discard(url)
-        if task_id in active_tasks:
-            del active_tasks[task_id]
+        active_tasks.pop(task_id, None)
         if using_uploaded_file and source_file_path:
             Path(source_file_path).unlink(missing_ok=True)
     except GroqTranscriptionError as e:
-        logger.error(f"Task {task_id} Groq transcription failed: {str(e)}")
+        logger.error(f"Task {task_id} Groq transcription failed: {e!s}")
         processing_urls.discard(url)
-        if task_id in active_tasks:
-            del active_tasks[task_id]
+        active_tasks.pop(task_id, None)
         if using_uploaded_file and source_file_path:
             Path(source_file_path).unlink(missing_ok=True)
         await _push_task_update(
             task_id,
             status="error",
             error=str(e),
-            message=f"Groq transcription failed: {str(e)}",
+            message=f"Groq transcription failed: {e!s}",
             stage_code="error",
         )
-    except Exception as e:
-        logger.error(f"Task {task_id} processing failed: {str(e)}")
+    except Exception as e:  # noqa: BLE001 - task runner boundary reports any failure
+        logger.error(f"Task {task_id} processing failed: {e!s}")
         processing_urls.discard(url)
-        if task_id in active_tasks:
-            del active_tasks[task_id]
+        active_tasks.pop(task_id, None)
         if using_uploaded_file and source_file_path:
             Path(source_file_path).unlink(missing_ok=True)
         await _push_task_update(
             task_id,
             status="error",
             error=str(e),
-            message=f"Processing failed: {str(e)}",
+            message=f"Processing failed: {e!s}",
             stage_code="error",
         )
 
@@ -3100,7 +3098,7 @@ async def summarize_transcript_task(
         save_tasks(tasks)
         await broadcast_task_update(task_id, tasks[task_id])
 
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - summary task runner boundary reports any failure
         logger.error(f"ж‘и¦Ѓз”џж€ђе¤±иґҐ: {e}")
         tasks[task_id].update(
             {
@@ -3173,7 +3171,7 @@ async def task_stream(task_id: str):
 
         except asyncio.CancelledError:
             logger.info(f"SSE connection cancelled for task {task_id}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - SSE stream boundary closes the connection
             logger.error(f"SSE stream exception: {e}")
         finally:
             # Clean up connections
@@ -3227,9 +3225,9 @@ async def download_file(filename: str):
         return FileResponse(file_path, filename=filename, media_type=media_type)
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - endpoint boundary reports any failure as HTTP 500
         logger.error(f"Failed to download file: {e}")
-        raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Download failed: {e!s}")
 
 
 @app.delete("/api/task/{task_id}")

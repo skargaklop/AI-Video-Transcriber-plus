@@ -1,23 +1,35 @@
+import logging
 import os
 import re
+from typing import ClassVar
+
 import openai
-import logging
-from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+SUMMARIZER_FALLBACK_ERRORS = (
+    openai.OpenAIError,
+    AttributeError,
+    IndexError,
+    KeyError,
+    OSError,
+    RuntimeError,
+    TypeError,
+    ValueError,
+)
 
 
 class Summarizer:
     """Text summarizer, uses OpenAI API to generate multi-language summaries"""
 
-    REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh"}
+    REASONING_EFFORTS: ClassVar[set[str]] = {"none", "minimal", "low", "medium", "high", "xhigh"}
 
     def __init__(
         self,
-        api_key: str = None,
-        base_url: str = None,
-        model: str = None,
-        reasoning_effort: str = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
     ):
         """
         Initialize the summarizer.
@@ -66,8 +78,8 @@ class Summarizer:
         }
 
     def _normalize_reasoning_effort(
-        self, reasoning_effort: Optional[str]
-    ) -> Optional[str]:
+        self, reasoning_effort: str | None
+    ) -> str | None:
         normalized = (reasoning_effort or "").strip().lower()
         return normalized if normalized in self.REASONING_EFFORTS else None
 
@@ -94,7 +106,7 @@ class Summarizer:
         model: str,
         messages: list,
         max_tokens: int,
-        temperature: Optional[float] = None,
+        temperature: float | None = None,
     ):
         kwargs = {
             "model": model,
@@ -115,7 +127,7 @@ class Summarizer:
         while True:
             try:
                 return self.client.chat.completions.create(**kwargs)
-            except Exception as e:
+            except SUMMARIZER_FALLBACK_ERRORS as e:
                 message = str(e).lower()
                 if (
                     "max_tokens" in message
@@ -172,8 +184,8 @@ class Summarizer:
             else:
                 return await self._format_single_chunk(preprocessed, detected_lang_code)
 
-        except Exception as e:
-            logger.error(f"Failed to optimize transcript text: {str(e)}")
+        except SUMMARIZER_FALLBACK_ERRORS as e:
+            logger.error(f"Failed to optimize transcript text: {e!s}")
             logger.info("Returning original transcript text")
             return raw_transcript
 
@@ -327,7 +339,7 @@ Output the cleaned text, keeping the original structure."""
                 optimized_chunk = response.choices[0].message.content
                 optimized_chunks.append(optimized_chunk)
 
-            except Exception as e:
+            except SUMMARIZER_FALLBACK_ERRORS as e:
                 logger.error(f"Failed to optimize chunk {i + 1}: {e}")
                 # Fallback to basic cleanup
                 cleaned_chunk = self._basic_transcript_cleanup(chunk)
@@ -355,7 +367,7 @@ Output the cleaned text, keeping the original structure."""
 
         # Add empty line after heading
         formatted = re.sub(
-            r"(^#{1,6}\s+.*)\n([^\n#])", r"\1\n\n\2", formatted, flags=re.M
+            r"(^#{1,6}\s+.*)\n([^\n#])", r"\1\n\n\2", formatted, flags=re.MULTILINE
         )
         # Compress ≥3 newlines to 2
         formatted = re.sub(r"\n{3,}", "\n\n", formatted)
@@ -424,7 +436,7 @@ Output the cleaned text, keeping the original structure."""
                 optimized_text.strip(), max_chars=400
             )
             return self._ensure_markdown_paragraphs(enforced)
-        except Exception as e:
+        except SUMMARIZER_FALLBACK_ERRORS as e:
             logger.error(f"Single chunk optimization failed: {e}")
             return self._apply_basic_formatting(chunk_text)
 
@@ -440,8 +452,7 @@ Output the cleaned text, keeping the original structure."""
                 best = -1
                 for ch in sentence_endings:
                     idx = text.rfind(ch, pos, end)
-                    if idx > best:
-                        best = idx
+                    best = max(best, idx)
                 if best > pos + int(max_chars_per_chunk * 0.7):
                     end = best + 1
                 else:
@@ -597,10 +608,10 @@ Output the cleaned text, keeping the original structure."""
                     r"^\[(Continued from above|Context continued)：?:?.*?\]\s*",
                     "",
                     oc,
-                    flags=re.S,
+                    flags=re.DOTALL,
                 )
                 optimized.append(oc)
-            except Exception as e:
+            except SUMMARIZER_FALLBACK_ERRORS as e:
                 logger.warning(
                     f"Optimization of chunk {i + 1} failed, using basic formatting: {e}"
                 )
@@ -637,9 +648,7 @@ Output the cleaned text, keeping the original structure."""
             if s.startswith("# "):
                 # Skip top-level title (usually video title, can be added back at the end)
                 continue
-            if s.startswith("**Detected Language:**") or s.startswith(
-                "**Language Probability:**"
-            ):
+            if s.startswith(("**Detected Language:**", "**Language Probability:**")):
                 continue
             kept.append(line)
         # Normalize blank lines
@@ -694,7 +703,7 @@ Output the cleaned text, keeping the original structure."""
         filtered = []
         for line in lines:
             stripped = line.strip()
-            if re.match(r"^#{1,6}\s*transcript(\s+text)?\s*$", stripped, flags=re.I):
+            if re.match(r"^#{1,6}\s*transcript(\s+text)?\s*$", stripped, flags=re.IGNORECASE):
                 continue
             filtered.append(line)
         return "\n".join(filtered)
@@ -745,12 +754,10 @@ Output the cleaned text, keeping the original structure."""
         for line in lines:
             line = line.strip()
             # Skip timestamps, titles, and metadata
+            is_bold_timecode = line.startswith("**[") and line.endswith("]**")
             if (
-                line.startswith("**[")
-                and line.endswith("]**")
-                or line.startswith("#")
-                or line.startswith("**Detected Language:**")
-                or line.startswith("**Language Probability:**")
+                is_bold_timecode
+                or line.startswith(("#", "**Detected Language:**", "**Language Probability:**"))
                 or not line
             ):
                 continue
@@ -956,7 +963,7 @@ Re-paragraphed text:"""
 
             return validated_text
 
-        except Exception as e:
+        except SUMMARIZER_FALLBACK_ERRORS as e:
             logger.error(f"Final paragraph organization failed: {e}")
             # Fall back to basic paragraph handling on failure
             return self._basic_paragraph_fallback(text)
@@ -1003,7 +1010,7 @@ Re-paragraphed text:"""
 
             return "\n\n".join(organized_chunks)
 
-        except Exception as e:
+        except SUMMARIZER_FALLBACK_ERRORS as e:
             logger.error(f"Long text paragraph organization failed: {e}")
             return self._basic_paragraph_fallback(text)
 
@@ -1141,7 +1148,7 @@ Core requirements:
         self,
         transcript: str,
         target_language: str = "zh",
-        video_title: str = None,
+        video_title: str | None = None,
         custom_prompt: str = "",
     ) -> str:
         """
@@ -1185,15 +1192,15 @@ Core requirements:
                     custom_prompt,
                 )
 
-        except Exception as e:
-            logger.error(f"Failed to generate summary: {str(e)}")
+        except SUMMARIZER_FALLBACK_ERRORS as e:
+            logger.error(f"Failed to generate summary: {e!s}")
             raise
 
     async def _summarize_single_text(
         self,
         transcript: str,
         target_language: str,
-        video_title: str = None,
+        video_title: str | None = None,
         custom_prompt: str = "",
     ) -> str:
         """
@@ -1308,7 +1315,7 @@ Avoid using any subheadings or decorative separators, output content only.{custo
                 chunk_summary = response.choices[0].message.content
                 chunk_summaries.append(chunk_summary)
 
-            except Exception as e:
+            except SUMMARIZER_FALLBACK_ERRORS as e:
                 logger.error(f"Failed to summarize chunk {i + 1}: {e}")
                 raise
 
@@ -1433,12 +1440,12 @@ Requirements:
 
             return response.choices[0].message.content
 
-        except Exception as e:
+        except SUMMARIZER_FALLBACK_ERRORS as e:
             logger.error(f"Failed to integrate summary: {e}")
             raise
 
     def _format_summary_with_meta(
-        self, summary: str, target_language: str, video_title: str = None
+        self, summary: str, target_language: str, video_title: str | None = None
     ) -> str:
         """
         Add title and metadata to summary
@@ -1450,7 +1457,7 @@ Requirements:
         return prefix + summary
 
     def _generate_fallback_summary(
-        self, transcript: str, target_language: str, video_title: str = None
+        self, transcript: str, target_language: str, video_title: str | None = None
     ) -> str:
         """
         Generate fallback summary (when OpenAI API is unavailable)

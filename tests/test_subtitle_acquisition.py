@@ -8,8 +8,8 @@ import yt_dlp
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from settings import DEFAULT_SETTINGS  # noqa: E402
-from video_processor import SubtitleAcquisitionError, VideoProcessor  # noqa: E402
+from settings import DEFAULT_SETTINGS
+from video_processor import SubtitleAcquisitionError, VideoProcessor
 
 
 def test_failed_probe_is_not_missing_captions(tmp_path):

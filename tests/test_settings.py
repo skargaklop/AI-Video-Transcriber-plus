@@ -11,8 +11,8 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-import settings as settings_module  # noqa: E402
-from settings import (  # noqa: E402
+import settings as settings_module
+from settings import (
     DEFAULT_SETTINGS,
     get_credential,
     get_masked_settings,
@@ -24,10 +24,9 @@ from settings import (  # noqa: E402
 
 class TestLoadSettings(unittest.TestCase):
     def test_returns_defaults_when_no_file(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with patch.object(settings_module, "SETTINGS_FILE", Path(tmpdir) / "settings.json"):
-                result = load_settings()
-                self.assertEqual(result, DEFAULT_SETTINGS)
+        with tempfile.TemporaryDirectory() as tmpdir, patch.object(settings_module, "SETTINGS_FILE", Path(tmpdir) / "settings.json"):
+            result = load_settings()
+            self.assertEqual(result, DEFAULT_SETTINGS)
 
     def test_reads_existing_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:

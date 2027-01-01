@@ -2,11 +2,15 @@ import sys
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from video_processor import VideoProcessor, remove_leading_text_overlap, resolve_media_redirect_url, select_subtitle_language  # noqa: E402
+from video_processor import (
+    VideoProcessor,
+    remove_leading_text_overlap,
+    resolve_media_redirect_url,
+    select_subtitle_language,
+)
 
 
 class FakeResponse:

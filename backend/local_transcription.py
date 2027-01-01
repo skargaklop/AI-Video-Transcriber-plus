@@ -9,7 +9,6 @@ from parakeet_transcriber import PARAKEET_MODEL_PRESETS, ParakeetLocalTranscribe
 from transcriber import WHISPER_MODEL_PRESETS, WhisperLocalTranscriber
 from video_processor import ensure_ffmpeg_binary
 
-
 logger = logging.getLogger(__name__)
 
 DEFAULT_LOCAL_BACKEND = "whisper"
@@ -78,7 +77,7 @@ def detect_runtime(importlib_module: Any = importlib) -> str:
     try:
         if importlib_module.util.find_spec("onnxruntime") is not None:
             onnxruntime = importlib_module.import_module("onnxruntime")
-            providers = set(getattr(onnxruntime, "get_available_providers", lambda: [])())
+            providers = set(getattr(onnxruntime, "get_available_providers", list)())
             accelerated = {
                 "CUDAExecutionProvider",
                 "TensorrtExecutionProvider",
@@ -94,7 +93,7 @@ def detect_runtime(importlib_module: Any = importlib) -> str:
             return "cpu"
         torch = importlib_module.import_module("torch")
         return "cuda" if getattr(torch.cuda, "is_available", lambda: False)() else "cpu"
-    except Exception:
+    except (AttributeError, ImportError, OSError, RuntimeError):
         return "cpu"
 
 

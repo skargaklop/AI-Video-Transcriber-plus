@@ -1,9 +1,18 @@
 import logging
-from openai import OpenAI
-from typing import Optional
 import re
 
+from openai import OpenAI, OpenAIError
+
 logger = logging.getLogger(__name__)
+
+TRANSLATION_ERRORS = (
+    OpenAIError,
+    AttributeError,
+    IndexError,
+    KeyError,
+    TypeError,
+    ValueError,
+)
 
 
 class Translator:
@@ -45,8 +54,8 @@ class Translator:
             self.client = OpenAI(api_key=api_key, base_url=base_url)
             logger.info("OpenAI client initialized successfully")
 
-        except Exception as e:
-            logger.error(f"Failed to initialize OpenAI client: {str(e)}")
+        except Exception as e:  # noqa: BLE001 - translator setup must not break the app
+            logger.error(f"Failed to initialize OpenAI client: {e!s}")
             self.client = None
 
     def _detect_source_language(self, text: str) -> str:
@@ -140,7 +149,7 @@ class Translator:
         return final_chunks
 
     async def translate_text(
-        self, text: str, target_language: str, source_language: Optional[str] = None
+        self, text: str, target_language: str, source_language: str | None = None
     ) -> str:
         """
         Translate text to target language
@@ -186,8 +195,8 @@ class Translator:
                     text, target_lang_name, source_lang_name
                 )
 
-        except Exception as e:
-            logger.error(f"Translation failed: {str(e)}")
+        except TRANSLATION_ERRORS as e:
+            logger.error(f"Translation failed: {e!s}")
             return text
 
     async def _translate_single_text(
@@ -222,7 +231,7 @@ Only return the translated result, do not add any explanations."""
 
             return response.choices[0].message.content
 
-        except Exception as e:
+        except TRANSLATION_ERRORS as e:
             logger.error(f"Single text translation failed: {e}")
             return text
 
@@ -269,7 +278,7 @@ Only return the translated result."""
                 translated_chunk = response.choices[0].message.content
                 translated_chunks.append(translated_chunk)
 
-            except Exception as e:
+            except TRANSLATION_ERRORS as e:
                 logger.error(f"Failed to translate chunk {i + 1}: {e}")
                 # Keep the original text on failure
                 translated_chunks.append(chunk)
@@ -292,7 +301,6 @@ Only return the translated result."""
 
         # Handle special cases for Chinese
         chinese_variants = ["zh", "zh-cn", "zh-hans", "chinese"]
-        if source_lang in chinese_variants and target_lang in chinese_variants:
-            return False
-
-        return True
+        return not (
+            source_lang in chinese_variants and target_lang in chinese_variants
+        )

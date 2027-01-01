@@ -7,11 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-from groq_transcriber import (  # noqa: E402
+from groq_transcriber import (
     GroqURLTranscriber,
     MultipartFile,
     build_multipart_form_data,

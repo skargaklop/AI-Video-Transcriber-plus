@@ -23,7 +23,7 @@ def open_browser(url: str, timeout: int = 15) -> None:
         try:
             urllib.request.urlopen(url, timeout=1)
             break
-        except Exception:
+        except (OSError, ValueError):
             time.sleep(0.5)
     webbrowser.open(url)
 
@@ -119,7 +119,7 @@ def main() -> None:
     print("=" * 50)
 
     host = os.getenv("HOST", "0.0.0.0")
-    port = int(os.getenv("PORT", 8001))
+    port = int(os.getenv("PORT", "8001"))
 
     print("\nStarting server...")
     print(f"   URL: http://localhost:{port}")
@@ -148,11 +148,11 @@ def main() -> None:
         t = threading.Thread(target=open_browser, args=(url,), daemon=True)
         t.start()
 
-        subprocess.run(cmd)
+        subprocess.run(cmd, check=False)
 
     except KeyboardInterrupt:
         print("\n\nServer stopped.")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - startup failure must be reported to the operator
         print(f"\nStartup failed: {exc}")
         sys.exit(1)
 

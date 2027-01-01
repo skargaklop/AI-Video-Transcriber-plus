@@ -8,9 +8,9 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-import main  # noqa: E402
-import transcript_merge  # noqa: E402
-from settings import DEFAULT_SETTINGS  # noqa: E402
+import main
+import transcript_merge
+from settings import DEFAULT_SETTINGS
 
 
 class TranscriptMergeTests(unittest.TestCase):
@@ -330,8 +330,9 @@ class DualSettingsTests(unittest.TestCase):
         self.assertIn("merge_reasoning_effort", DEFAULT_SETTINGS)
 
     def test_dual_settings_round_trip(self):
-        from settings import save_settings, load_settings, SETTINGS_FILE
         import json
+
+        from settings import SETTINGS_FILE, load_settings, save_settings
 
         original = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}
 
@@ -352,8 +353,9 @@ class DualSettingsTests(unittest.TestCase):
                 save_settings(original)
 
     def test_merge_api_key_is_masked(self):
-        from settings import get_masked_settings, save_settings, SETTINGS_FILE
         import json
+
+        from settings import SETTINGS_FILE, get_masked_settings, save_settings
 
         original = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}
 
@@ -379,22 +381,20 @@ class ResolveMergeCredentialsTests(unittest.TestCase):
 
     def test_falls_back_to_summary_credentials(self):
         empty_defaults = {k: "" for k in DEFAULT_SETTINGS}
-        with patch.dict("os.environ", {}, clear=True):
-            with patch("settings.load_settings", return_value=empty_defaults):
-                creds = transcript_merge.resolve_merge_credentials(
-                    form_summary_api_key="summary-key",
-                    form_summary_base_url="https://summary.example.com",
-                    form_summary_model="summary-model",
-                )
-                self.assertEqual(creds["api_key"], "summary-key")
-                self.assertEqual(creds["base_url"], "https://summary.example.com")
-                self.assertEqual(creds["model"], "summary-model")
+        with patch.dict("os.environ", {}, clear=True), patch("settings.load_settings", return_value=empty_defaults):
+            creds = transcript_merge.resolve_merge_credentials(
+                form_summary_api_key="summary-key",
+                form_summary_base_url="https://summary.example.com",
+                form_summary_model="summary-model",
+            )
+            self.assertEqual(creds["api_key"], "summary-key")
+            self.assertEqual(creds["base_url"], "https://summary.example.com")
+            self.assertEqual(creds["model"], "summary-model")
 
     def test_empty_when_nothing_provided(self):
-        with patch.dict("os.environ", {}, clear=True):
-            with patch("settings.load_settings", return_value={k: "" for k in DEFAULT_SETTINGS}):
-                creds = transcript_merge.resolve_merge_credentials()
-                self.assertEqual(creds["api_key"], "")
+        with patch.dict("os.environ", {}, clear=True), patch("settings.load_settings", return_value={k: "" for k in DEFAULT_SETTINGS}):
+            creds = transcript_merge.resolve_merge_credentials()
+            self.assertEqual(creds["api_key"], "")
 
 
 class FrontendDualTests(unittest.TestCase):
@@ -526,22 +526,20 @@ class CredentialFallbackTests(unittest.TestCase):
     def test_summary_model_fallback_in_merge_creds(self):
         """resolve_merge_credentials should fall back to summary_model setting."""
         empty_defaults = {k: "" for k in DEFAULT_SETTINGS}
-        with patch.dict("os.environ", {}, clear=True):
-            with patch("settings.load_settings", return_value={**empty_defaults, "summary_model": "summary-fallback-model"}):
-                creds = transcript_merge.resolve_merge_credentials()
-                self.assertEqual(creds["model"], "summary-fallback-model")
+        with patch.dict("os.environ", {}, clear=True), patch("settings.load_settings", return_value={**empty_defaults, "summary_model": "summary-fallback-model"}):
+            creds = transcript_merge.resolve_merge_credentials()
+            self.assertEqual(creds["model"], "summary-fallback-model")
 
     def test_form_summary_fields_take_precedence_over_settings(self):
         """Form summary fields should take precedence over settings."""
         empty_defaults = {k: "" for k in DEFAULT_SETTINGS}
-        with patch.dict("os.environ", {}, clear=True):
-            with patch("settings.load_settings", return_value=empty_defaults):
-                creds = transcript_merge.resolve_merge_credentials(
-                    form_summary_api_key="form-summary-key",
-                    form_summary_model="form-summary-model",
-                )
-                self.assertEqual(creds["api_key"], "form-summary-key")
-                self.assertEqual(creds["model"], "form-summary-model")
+        with patch.dict("os.environ", {}, clear=True), patch("settings.load_settings", return_value=empty_defaults):
+            creds = transcript_merge.resolve_merge_credentials(
+                form_summary_api_key="form-summary-key",
+                form_summary_model="form-summary-model",
+            )
+            self.assertEqual(creds["api_key"], "form-summary-key")
+            self.assertEqual(creds["model"], "form-summary-model")
 
 
 class DualBackendErrorTests(unittest.TestCase):

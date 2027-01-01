@@ -2,12 +2,14 @@ import asyncio
 import importlib
 import logging
 import os
-from typing import Any, Optional
+from typing import Any
 
+from errors import TranscriptionError
 from groq_transcriber import format_transcription_markdown
 
-
 logger = logging.getLogger(__name__)
+
+RUNTIME_PROBE_ERRORS = (AttributeError, ImportError, OSError, RuntimeError)
 
 WHISPER_MODEL_PRESETS = ["tiny", "base", "small", "medium", "large-v3"]
 
@@ -36,7 +38,7 @@ class WhisperLocalTranscriber:
                 return "cpu"
             torch = importlib_module.import_module("torch")
             return "cuda" if getattr(torch.cuda, "is_available", lambda: False)() else "cpu"
-        except Exception:
+        except RUNTIME_PROBE_ERRORS:
             return "cpu"
 
     def _load_model(self):
@@ -57,9 +59,9 @@ class WhisperLocalTranscriber:
             compute_type=compute_type,
         )
 
-    async def transcribe(self, audio_path: str, language: Optional[str] = None) -> dict[str, Any]:
+    async def transcribe(self, audio_path: str, language: str | None = None) -> dict[str, Any]:
         if not os.path.exists(audio_path):
-            raise Exception(f"Audio file does not exist: {audio_path}")
+            raise TranscriptionError(f"Audio file does not exist: {audio_path}")
 
         self._load_model()
         logger.info("Starting local Whisper transcription: %s", audio_path)
@@ -121,7 +123,7 @@ class WhisperLocalTranscriber:
             "model": self.model_id,
         }
 
-    def get_detected_language(self, transcript_text: Optional[str] = None) -> Optional[str]:
+    def get_detected_language(self, transcript_text: str | None = None) -> str | None:
         if self.last_detected_language:
             return self.last_detected_language
 

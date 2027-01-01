@@ -11,10 +11,10 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
-import main  # noqa: E402
-import transcript_merge  # noqa: E402
-import source_registry  # noqa: E402
-from settings import DEFAULT_SETTINGS  # noqa: E402
+import main
+import source_registry
+import transcript_merge
+from settings import DEFAULT_SETTINGS
 
 
 class SourceParsingTests(unittest.TestCase):
@@ -206,7 +206,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("merge_primary_source", DEFAULT_SETTINGS)
 
     def test_new_settings_round_trip(self):
-        from settings import save_settings, load_settings, SETTINGS_FILE
+        from settings import SETTINGS_FILE, load_settings, save_settings
 
         original = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) if SETTINGS_FILE.exists() else {}
         try:
